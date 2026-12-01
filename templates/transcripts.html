@@ -27,6 +27,8 @@
     .email-send-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0 4px; }
     .email-send-row input { flex: 1 1 200px; }
     .email-send-row label { font-size: 0.82rem; font-weight: 600; white-space: nowrap; }
+    .email-assign-row { border-top: 1px solid rgba(128,128,128,0.25); padding-top: 12px; margin-top: 14px; }
+    .email-assign-row select { flex: 1 1 200px; padding: 8px; }
     /* A send that cannot happen should look like one, the same way the delete
        button does -- a live-looking button that ignores the click reads as a
        broken page rather than as a missing address. */
@@ -168,7 +170,8 @@
                 <td class="cell-select"><input type="checkbox" class="row-checkbox" value="{{ item.id }}" onchange="updateCount()"></td>
                 <td class="cell-index">{{ row_offset + loop.index }}</td>
                 <td data-label="Assigned to">
-                    <select class="assign-select" onchange="assignTranscript('{{ item.id }}', this.value)">
+                    <select class="assign-select" data-transcript-id="{{ item.id }}"
+                            onchange="assignTranscript('{{ item.id }}', this.value)">
                         <option value="">— unassigned —</option>
                         {% for agent in agents %}
                         <option value="{{ agent.id }}" {% if item.assigned_to == agent.id %}selected{% endif %}>{{ agent.name }}</option>
@@ -281,6 +284,19 @@
     </div>
     <div id="emailPreviewNote" class="email-send-note"></div>
 
+    <!-- Reading the note is often when it becomes clear whose call this is, so
+         it can be handed over from here instead of closing and finding the row -->
+    <div class="email-send-row email-assign-row">
+        <label for="emailPreviewAssign">Assign to</label>
+        <select id="emailPreviewAssign" onchange="emailAssign(this)">
+            <option value="">— unassigned —</option>
+            {% for agent in agents %}
+            <option value="{{ agent.id }}">{{ agent.name }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <div id="emailAssignNote" class="email-send-note"></div>
+
     <div class="az-actions">
         <a id="emailPreviewOpen" class="detail-link" href="#">Open the call to edit the wording</a>
         <button type="button" onclick="emailClose()">Close</button>
@@ -358,8 +374,31 @@
                 body: formData
             });
             if (!res.ok) throw new Error();
+            return true;
         } catch (e) {
             alert('Failed to save assignment. Please try again.');
+            return false;
+        }
+    }
+
+    function rowAssignSelect(transcriptId) {
+        return document.querySelector(`.assign-select[data-transcript-id="${transcriptId}"]`);
+    }
+
+    async function emailAssign(picker) {
+        const transcriptId = emailPreviewTranscriptId;
+        if (!transcriptId) return;
+        const row = rowAssignSelect(transcriptId);
+        const previous = row ? row.value : '';
+        const note = document.getElementById('emailAssignNote');
+        note.textContent = 'Saving…';
+        if (await assignTranscript(transcriptId, picker.value)) {
+            if (row) row.value = picker.value;
+            const name = picker.selectedOptions[0] ? picker.selectedOptions[0].textContent : '';
+            note.textContent = picker.value ? `Assigned to ${name}.` : 'Unassigned.';
+        } else {
+            picker.value = previous;
+            note.textContent = '';
         }
     }
 
@@ -423,6 +462,9 @@
         emailPreviewTranscriptId = transcriptId;
         emailPreviewState = null;
         document.getElementById('emailPreviewOpen').href = `/user/transcripts/${transcriptId}`;
+        const rowAssign = rowAssignSelect(transcriptId);
+        document.getElementById('emailPreviewAssign').value = rowAssign ? rowAssign.value : '';
+        document.getElementById('emailAssignNote').textContent = '';
         document.getElementById('emailOverlay').style.display = 'block';
         document.getElementById('emailModal').style.display = 'block';
         document.getElementById('emailPreviewTo').value = '';
