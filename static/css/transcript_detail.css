@@ -557,6 +557,13 @@ button {
     justify-content: space-between;
 }
 
+/* Who the call belongs to, under the client match */
+.assign-card { margin-top: 16px; }
+.assign-card .field-label { margin-top: 0; }
+.assign-row { align-items: center; display: flex; flex-wrap: wrap; gap: 12px; }
+.assign-row select { flex: 0 1 320px; min-height: 40px; }
+.assign-note { color: #66746f; font-size: 0.82rem; }
+
 /* Saves the recording as a file -- on a phone, the player's own menu has no
    download, so this is the only way to keep a copy */
 .download-link {
@@ -727,6 +734,7 @@ button {
     #reviewBack { min-width: 92px; }
     .recap-actions button { flex: 1 1 100%; min-height: 46px; }
     .toast { bottom: 84px; left: 14px; right: 14px; }
+    .assign-row select { flex: 1 1 100%; min-height: 46px; }
     .download-link { display: flex; align-items: center; justify-content: center; min-height: 44px; }
     .transcript-reference .transcription-box { max-height: 60vh; }
     .maintenance-actions > form,
