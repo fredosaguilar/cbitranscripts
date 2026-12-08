@@ -66,7 +66,8 @@
                     <div><dt>Phone</dt><dd>{{ transcript.client_number or transcript.caller_number or "-" }}</dd></div>
                     <div><dt>Policy</dt><dd>{{ transcript.policy_type or "-" }}</dd></div>
                     <div><dt>Direction</dt><dd>{{ transcript.direction or "-" }}</dd></div>
-                    <div><dt>Assigned to</dt><dd>{{ transcript.extension_name or transcript.assigned_to or "Unassigned" }}</dd></div>
+                    {% set assigned_agent = (agents | default([]) | selectattr("id", "equalto", transcript.assigned_to) | first) if transcript.assigned_to else none %}
+                    <div><dt>Assigned to</dt><dd id="contextAssignedTo">{{ assigned_agent.name if assigned_agent else (transcript.assigned_to or "Unassigned") }}</dd></div>
                 </dl>
                 {% if transcript.file_link or transcript.recordingID %}
                 {# metadata, not none: without the duration the browser has nothing to
@@ -78,6 +79,20 @@
                 <a class="download-link" href="/api/transcripts/{{ transcript.id }}/audio?download=true" download>Download audio</a>
                 {% endif %}
             </aside>
+        </div>
+        {# Matching the client is often when it becomes clear whose call this
+           is, so it can be handed to the right agent without leaving the page #}
+        <div class="step-card assign-card">
+            <label class="field-label" for="assignAgentSelect">Assign to</label>
+            <div class="assign-row">
+                <select id="assignAgentSelect" onchange="assignCall(this)">
+                    <option value="">— unassigned —</option>
+                    {% for agent in agents | default([]) %}
+                    <option value="{{ agent.id }}" {% if transcript.assigned_to == agent.id %}selected{% endif %}>{{ agent.name }}</option>
+                    {% endfor %}
+                </select>
+                <small id="assignAgentNote" class="assign-note">The agent is emailed when a call is assigned to them.</small>
+            </div>
         </div>
     </section>
 
@@ -1023,6 +1038,33 @@
     }
 
     noteEmailLoad();
+
+    let assignedAgentValue = "{{ transcript.assigned_to or '' }}";
+
+    async function assignCall(picker) {
+        const note = document.getElementById("assignAgentNote");
+        const name = picker.value ? picker.selectedOptions[0].textContent : "Unassigned";
+        const body = new FormData();
+        body.append("assigned_to", picker.value);
+        picker.disabled = true;
+        note.textContent = "Saving…";
+        try {
+            const response = await fetch(`/admin/transcripts/{{ transcript.id }}/assign`, { method: "POST", body });
+            if (!response.ok) throw new Error();
+            const data = await response.json().catch(() => ({}));
+            assignedAgentValue = picker.value;
+            document.getElementById("contextAssignedTo").textContent = name;
+            note.textContent = picker.value
+                ? `Assigned to ${name}${data.emailed ? " and emailed them" : ""}.`
+                : "Unassigned.";
+            showToast(picker.value ? `Call assigned to ${name}` : "Call unassigned");
+        } catch (error) {
+            picker.value = assignedAgentValue;
+            note.textContent = "Could not save the assignment. Please try again.";
+        } finally {
+            picker.disabled = false;
+        }
+    }
 
     function showToast(message) {
         const toast = document.getElementById("toast");

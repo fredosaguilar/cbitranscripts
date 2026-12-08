@@ -3038,7 +3038,7 @@ def transcript_detail(id: str, request: Request, db: Session = Depends(get_db)):
     return render_template(
         request,
         "transcript_detail.html",
-        {"transcript": transcript, "error_message": error_message},
+        {"transcript": transcript, "error_message": error_message, "agents": _agent_choices(db)},
     )
 
 
