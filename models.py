@@ -230,6 +230,9 @@ class TranscriptResponse(Base):
     # Set once the call write-up reaches Agency Zoom, so retrying a failed
     # approval does not post the same note a second time
     agency_zoom_note_posted_at = Column(TIMESTAMP, nullable=True)
+    # When the client's producer was emailed a summary of the note, and where to
+    producer_note_emailed_at = Column(TIMESTAMP, nullable=True)
+    producer_note_emailed_to = Column(String, nullable=True)
     crm_note = Column(Text, nullable=True)
     # When somebody confirmed they had read the note, and who. Kept so the
     # confirmation survives a reload, a link, and coming back to the call --
