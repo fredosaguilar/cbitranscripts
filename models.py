@@ -34,6 +34,23 @@ class Admin(Base):
     created_at = Column(TIMESTAMP, default=datetime.utcnow)
 
 
+class ClientProducer(Base):
+    """The producer an agent chose for an Agency Zoom client.
+
+    Agency Zoom does not always name one, and sometimes names the wrong one, so
+    a producer picked on a call page is kept against the client and used for
+    every later call from them, ahead of whatever Agency Zoom says.
+    """
+
+    __tablename__ = "client_producers"
+
+    agency_zoom_customer_id = Column(String, primary_key=True)
+    employee_id = Column(String, nullable=False)
+    employee_name = Column(String, nullable=True)
+    set_by = Column(String, nullable=True)
+    set_at = Column(TIMESTAMP, default=datetime.utcnow)
+
+
 class DeletedRecording(Base):
     """A call somebody deleted on purpose, so the sync stops bringing it back.
 

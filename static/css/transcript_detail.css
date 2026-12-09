@@ -557,6 +557,14 @@ button {
     justify-content: space-between;
 }
 
+/* Choosing the producer when Agency Zoom names none */
+.producer-picker { margin: 6px 0 10px; }
+.producer-picker .field-label { font-size: 0.78rem; margin: 0 0 4px; }
+.producer-picker select { width: 100%; min-height: 38px; }
+.context-list .link-button { background: none; border: none; box-shadow: none; color: #0f766e;
+    cursor: pointer; font-size: 0.75rem; font-weight: 600; padding: 0; text-decoration: underline; }
+.context-list .link-button:hover { background: none; transform: none; box-shadow: none; }
+
 /* Whether the producer has been sent the note */
 .producer-status { color: #66746f; font-size: 0.8rem; line-height: 1.45; margin: 4px 0 10px; }
 .producer-status:empty { display: none; }

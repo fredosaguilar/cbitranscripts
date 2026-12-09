@@ -3157,11 +3157,23 @@ def stream_transcript_audio(id: str, request: Request, db: Session = Depends(get
         _audio_download_name(transcript, cached_audio_path) if download else None)
 
 
-def _producer_for_transcript(transcript) -> Optional[dict]:
-    """The linked client's producer in Agency Zoom, or None if it names nobody."""
+def _producer_for_transcript(db: Session, transcript) -> Optional[dict]:
+    """The linked client's producer: the one chosen here, else Agency Zoom's, else None."""
     record_id = _clean_string(transcript.agency_zoom_customer_id)
     if not record_id:
         return None
+    chosen = db.query(models.ClientProducer).filter(
+        models.ClientProducer.agency_zoom_customer_id == record_id).first()
+    if chosen is not None:
+        employees, _ = _task_assignee_choices()
+        employee = next((e for e in employees if str(e.get("id")) == str(chosen.employee_id)), None)
+        return {
+            "name": (employee or {}).get("name") or chosen.employee_name,
+            "email": (employee or {}).get("email"),
+            "employee_id": chosen.employee_id,
+            "policy": None,
+            "source": "chosen",
+        }
     return find_agency_zoom_producer(
         record_id, record_type=transcript.agency_zoom_customer_type,
         policy_type=_clean_string(transcript.policy_type))
@@ -3171,9 +3183,9 @@ def _email_producer(db: Session, transcript) -> tuple[bool, str]:
     """Send the producer the note summary; say who it went to, or why it did not go."""
     if not _clean_string(transcript.crm_note):
         return False, "There is no CRM note on this call to send."
-    producer = _producer_for_transcript(transcript)
+    producer = _producer_for_transcript(db, transcript)
     if not producer:
-        return False, "Agency Zoom names no producer for this client."
+        return False, "No producer is set for this client. Choose one on the call page."
     if not producer.get("email"):
         return False, f"No email address in Agency Zoom for {producer.get('name') or 'the producer'}."
 
@@ -3215,17 +3227,53 @@ def get_transcript_producer(id: str, request: Request, db: Session = Depends(get
     transcript = _load_transcript_or_404(db, id)
     producer, error = None, None
     try:
-        producer = _producer_for_transcript(transcript)
+        producer = _producer_for_transcript(db, transcript)
     except Exception:
         logger.exception("Producer lookup failed for transcript %s", id)
         error = "Agency Zoom could not be reached."
     return JSONResponse(content={
-        "producer": {key: producer.get(key) for key in ("name", "email", "policy", "source")} if producer else None,
+        "producer": {key: producer.get(key) for key in ("name", "email", "policy", "source", "employee_id")} if producer else None,
         "linked": bool(_clean_string(transcript.agency_zoom_customer_id)),
         "emailed_at": transcript.producer_note_emailed_at.isoformat() if transcript.producer_note_emailed_at else None,
         "emailed_to": transcript.producer_note_emailed_to,
         "error": error,
     })
+
+
+@app.post("/api/transcripts/{id}/producer")
+# Choose the producer for this call's client; an empty choice goes back to Agency Zoom's.
+def set_transcript_producer(id: str, request: Request, employee_id: str = Form(""),
+                            db: Session = Depends(get_db)):
+    admin = get_logged_in_admin(request, db)
+    if not admin:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    transcript = _load_transcript_or_404(db, id)
+    record_id = _clean_string(transcript.agency_zoom_customer_id)
+    if not record_id:
+        raise HTTPException(status_code=400, detail="Link the client to Agency Zoom before choosing a producer.")
+
+    existing = db.query(models.ClientProducer).filter(
+        models.ClientProducer.agency_zoom_customer_id == record_id).first()
+    chosen_id = _clean_string(employee_id)
+    if not chosen_id:
+        if existing is not None:
+            db.delete(existing)
+            db.commit()
+        return get_transcript_producer(id, request, db)
+
+    employees, _ = _task_assignee_choices()
+    employee = next((e for e in employees if str(e.get("id")) == chosen_id), None)
+    if employees and employee is None:
+        raise HTTPException(status_code=400, detail="That Agency Zoom user could not be found.")
+    if existing is None:
+        existing = models.ClientProducer(agency_zoom_customer_id=record_id, employee_id=chosen_id)
+        db.add(existing)
+    existing.employee_id = chosen_id
+    existing.employee_name = (employee or {}).get("name")
+    existing.set_by = getattr(admin, "username", None)
+    existing.set_at = datetime.utcnow()
+    db.commit()
+    return get_transcript_producer(id, request, db)
 
 
 @app.post("/api/transcripts/{id}/producer/email")

@@ -71,6 +71,10 @@
                     <div><dt>Assigned to</dt><dd id="contextAssignedTo">{{ assigned_agent.name if assigned_agent else (transcript.assigned_to or "Unassigned") }}</dd></div>
                 </dl>
                 {# The producer is emailed a summary of the note on approval #}
+                <div id="producerPicker" class="producer-picker" hidden>
+                    <label class="field-label" for="producerSelect">Producer for this client</label>
+                    <select id="producerSelect" onchange="chooseProducer(this)"></select>
+                </div>
                 <div id="producerStatus" class="producer-status"></div>
                 {% if transcript.file_link or transcript.recordingID %}
                 {# metadata, not none: without the duration the browser has nothing to
@@ -1062,7 +1066,9 @@
         }
         const producer = data.producer;
         cell.textContent = producer ? producer.name || "Unnamed producer" : (data.linked ? "None in Agency Zoom" : "Link the client first");
-        if (producer && producer.policy) cell.title = `Producer on ${producer.policy}`;
+        cell.title = producer && producer.policy ? `Producer on ${producer.policy}`
+            : producer && producer.source === "chosen" ? "Chosen here for this client" : "";
+        renderProducerPicker(data);
 
         if (data.emailed_at) {
             status.textContent = `Note emailed to ${data.emailed_to || "the producer"} on ${new Date(data.emailed_at + "Z").toLocaleString()}.`;
@@ -1079,6 +1085,64 @@
         } else if (producer) {
             status.textContent = `${producer.name || "The producer"} is emailed a summary of the note when this call is approved.`;
         }
+    }
+
+    // Choose the producer when Agency Zoom names none, or correct the one it names.
+    // Saved against the client, so later calls from them use it too.
+    let producerEmployees = null;
+
+    async function renderProducerPicker(data) {
+        const picker = document.getElementById("producerPicker");
+        const cell = document.getElementById("contextProducer");
+        if (!data.linked) { picker.hidden = true; return; }
+        const producer = data.producer;
+        // Open straight away when there is nobody; otherwise behind a "change" link
+        picker.hidden = !!producer;
+        if (producer) {
+            const change = document.createElement("button");
+            change.type = "button";
+            change.className = "link-button";
+            change.textContent = "change";
+            change.onclick = () => { picker.hidden = !picker.hidden; };
+            cell.append(" ", change);
+        }
+
+        if (producerEmployees === null) {
+            try {
+                const response = await fetch(`/api/transcripts/{{ transcript.id }}/follow-up/assignees`);
+                producerEmployees = response.ok ? ((await response.json()).employees || []) : [];
+            } catch (error) { producerEmployees = []; }
+        }
+        const select = document.getElementById("producerSelect");
+        select.innerHTML = "";
+        if (producer && producer.source === "chosen") {
+            select.add(new Option("Use Agency Zoom's producer", ""));
+        } else {
+            const prompt = new Option(producerEmployees.length ? "Choose a producer…" : "Could not load Agency Zoom users", "");
+            prompt.disabled = true;
+            select.add(prompt);
+        }
+        producerEmployees.forEach(employee => select.add(new Option(employee.name, employee.id)));
+        select.value = producer && producer.source === "chosen" ? String(producer.employee_id) : "";
+    }
+
+    async function chooseProducer(select) {
+        const body = new FormData();
+        body.append("employee_id", select.value);
+        select.disabled = true;
+        try {
+            const response = await fetch(`/api/transcripts/{{ transcript.id }}/producer`, { method: "POST", body });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.detail || "The producer could not be saved.");
+            showToast(select.value
+                ? `${select.selectedOptions[0].textContent} is now the producer for this client`
+                : "Using Agency Zoom's producer for this client");
+        } catch (error) {
+            showToast(error.message);
+        } finally {
+            select.disabled = false;
+        }
+        loadProducer();
     }
 
     async function emailProducer(button) {
