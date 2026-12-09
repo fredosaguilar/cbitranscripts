@@ -91,6 +91,13 @@
                     <div><dt>Direction</dt><dd>{{ transcript.direction or "-" }}</dd></div>
                     {% set assigned_agent = (agents | default([]) | selectattr("id", "equalto", transcript.assigned_to) | first) if transcript.assigned_to else none %}
                     <div><dt>Producer</dt><dd id="contextProducer">Checking…</dd></div>
+                    <div><dt>Tags</dt><dd id="contextTags" class="tag-list">Checking…</dd></div>
+                    <div><dt><label for="clientLanguageSelect">Email language</label></dt>
+                        <dd><select id="clientLanguageSelect" onchange="setClientLanguage(this)" disabled>
+                            <option value="">From tags / call</option>
+                            <option value="en">English</option>
+                            <option value="es">Spanish (+ English)</option>
+                        </select><small id="clientLanguageNote" class="language-note"></small></dd></div>
                     <div><dt>Assigned to</dt><dd id="contextAssignedTo">{{ assigned_agent.name if assigned_agent else (transcript.assigned_to or "Unassigned") }}</dd></div>
                 </dl>
                 {# The producer is emailed a summary of the note on approval #}
@@ -582,6 +589,7 @@
             document.getElementById("azResults").innerHTML = "";
             await azLoadStatus();
             loadProducer();
+            loadClientTags();
 
             // The note now names the linked customer, so show that rather than
             // leaving the previous name on screen until someone reloads.
@@ -990,10 +998,14 @@
         // than left for them to work out from the words in it
         const language = state.language && state.language !== "en"
             ? ` Going out in ${state.language_name} and English, `
-              + (state.language_source === "tag"
+              + (state.language_source === "chosen"
+                 ? "because that is the language set for this client."
+                 : state.language_source === "tag"
                  ? "because this client is tagged that way in Agency Zoom."
                  : "because that is the language the call was taken in.")
-            : (state.language_source === "tag"
+            : (state.language_source === "chosen"
+               ? " Going out in English only, the language set for this client."
+               : state.language_source === "tag"
                ? " Going out in English only, because this client is tagged English in Agency Zoom."
                : "");
         status.textContent = state.configured
@@ -1189,6 +1201,78 @@
     // The client's producer in Agency Zoom, who is emailed the note on approval
     const CALL_APPROVED = {{ 'true' if transcript.status.value == 'approved' else 'false' }};
 
+    // The client's Agency Zoom tags, and the language their emails go in. Setting
+    // the language here holds for every later call from this client.
+    async function loadClientTags() {
+        const cell = document.getElementById("contextTags");
+        const select = document.getElementById("clientLanguageSelect");
+        const note = document.getElementById("clientLanguageNote");
+        let data;
+        try {
+            const response = await fetch(`/api/transcripts/${AZ_TRANSCRIPT_ID}/client-tags`);
+            if (!response.ok) throw new Error();
+            data = await response.json();
+        } catch (error) {
+            cell.textContent = "-";
+            return;
+        }
+        renderClientTags(data);
+    }
+
+    function renderClientTags(data) {
+        const cell = document.getElementById("contextTags");
+        const select = document.getElementById("clientLanguageSelect");
+        const note = document.getElementById("clientLanguageNote");
+        cell.innerHTML = "";
+        if (!data.linked) {
+            cell.textContent = "Link the client first";
+        } else if (!data.tags.length) {
+            cell.textContent = data.found ? "No tags" : "-";
+        } else {
+            data.tags.forEach(tag => {
+                const chip = document.createElement("span");
+                chip.className = "tag-chip";
+                chip.textContent = tag;
+                cell.appendChild(chip);
+            });
+        }
+        if (data.chosen) {
+            const chip = document.createElement("span");
+            chip.className = "tag-chip chosen";
+            chip.title = data.chosen_by ? `Set here by ${data.chosen_by}` : "Set here";
+            chip.textContent = data.chosen === "es" ? "Spanish (set here)" : "English (set here)";
+            if (cell.textContent === "No tags" || cell.textContent === "-") cell.textContent = "";
+            cell.appendChild(chip);
+        }
+        select.disabled = !data.linked;
+        select.value = data.chosen || "";
+        select.options[0].textContent = data.tag_language
+            ? `From tags (${data.tag_language === "es" ? "Spanish" : "English"})`
+            : "From the call";
+        note.textContent = data.linked
+            ? (data.language === "en" ? "Emails go in English." : `Emails go in ${data.language_name} and English.`)
+            : "";
+    }
+
+    async function setClientLanguage(select) {
+        const body = new FormData();
+        body.append("language", select.value);
+        select.disabled = true;
+        try {
+            const response = await fetch(`/api/transcripts/${AZ_TRANSCRIPT_ID}/client-language`, { method: "POST", body });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.detail || "The language could not be saved.");
+            renderClientTags(data);
+            showToast(data.chosen
+                ? `This client is now emailed in ${data.chosen === "es" ? "Spanish and English" : "English"}`
+                : "Language goes back to the client's tags");
+            noteEmailLoad();
+        } catch (error) {
+            showToast(error.message);
+            select.disabled = false;
+        }
+    }
+
     async function loadProducer() {
         const cell = document.getElementById("contextProducer");
         const status = document.getElementById("producerStatus");
@@ -1309,6 +1393,7 @@
     }
 
     loadProducer();
+    loadClientTags();
 
     let assignedAgentValue = "{{ transcript.assigned_to or '' }}";
 

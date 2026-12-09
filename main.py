@@ -3820,15 +3820,89 @@ def _linked_agency_zoom_email(transcript) -> Optional[str]:
     return client_note_email.normalize_email(record.get("email")) if record else None
 
 
-def _client_language_tag(transcript) -> Optional[str]:
-    """The language the agency has tagged this client as reading, if it has.
+def _chosen_client_language(db: Optional[Session], transcript):
+    """The language an agent set for this client on a call page, if any."""
+    customer_id = _clean_string(getattr(transcript, "agency_zoom_customer_id", None))
+    if db is None or not customer_id:
+        return None
+    try:
+        return db.query(models.ClientLanguage).filter(
+            models.ClientLanguage.agency_zoom_customer_id == customer_id).first()
+    except Exception:
+        logger.exception("Could not read the language set for client %s", customer_id)
+        return None
 
-    The tag is what decides which language the note is emailed in, so a client
-    the agency knows reads Spanish gets the Spanish copy whichever language this
+
+def _client_language_tag(transcript, db: Optional[Session] = None) -> Optional[str]:
+    """The language the agency has said this client reads, if it has.
+
+    The language set on a call page comes first, then the client's Agency Zoom
+    tags. Either decides which language the note is emailed in, so a client the
+    agency knows reads Spanish gets the Spanish copy whichever language this
     particular call happened to be taken in.
     """
+    chosen = _chosen_client_language(db, transcript)
+    if chosen is not None and chosen.language:
+        return chosen.language
     record = _linked_agency_zoom_record(transcript)
     return client_note_email.tag_language(record.get("tags")) if record else None
+
+
+def _client_language_source(db: Optional[Session], transcript, code: Optional[str]) -> str:
+    if not code:
+        return "call"
+    return "chosen" if _chosen_client_language(db, transcript) is not None else "tag"
+
+
+@app.get("/api/transcripts/{id}/client-tags")
+# The linked client's Agency Zoom tags, and the language their emails go in.
+def get_client_tags(id: str, request: Request, db: Session = Depends(get_db)):
+    _require_admin(request, db)
+    transcript = _load_transcript_or_404(db, id)
+    linked = bool(_clean_string(transcript.agency_zoom_customer_id))
+    record = _linked_agency_zoom_record(transcript) if linked else None
+    tags = list((record or {}).get("tags") or [])
+    chosen = _chosen_client_language(db, transcript)
+    tag_code = client_note_email.tag_language(tags)
+    code = (chosen.language if chosen is not None else None) or tag_code
+    language = client_note_email.resolve_language(transcript, code)
+    return JSONResponse(content={
+        "linked": linked,
+        "found": record is not None,
+        "tags": tags,
+        "chosen": chosen.language if chosen is not None else None,
+        "chosen_by": chosen.set_by if chosen is not None else None,
+        "tag_language": tag_code,
+        "language": language,
+        "language_name": client_note_email.language_name(language),
+        "language_source": "chosen" if chosen is not None else ("tag" if tag_code else "call"),
+    })
+
+
+@app.post("/api/transcripts/{id}/client-language")
+# Set the language this client is emailed in: "en", "es", or "" to go back to their tags.
+def set_client_language(id: str, request: Request, language: str = Form(""), db: Session = Depends(get_db)):
+    admin = _require_admin(request, db)
+    transcript = _load_transcript_or_404(db, id)
+    customer_id = _clean_string(transcript.agency_zoom_customer_id)
+    if not customer_id:
+        raise HTTPException(status_code=400, detail="Link the client to AgencyZoom first.")
+    code = (language or "").strip().lower()
+    if code not in {"", "en", "es"}:
+        raise HTTPException(status_code=400, detail="Choose English or Spanish.")
+    existing = _chosen_client_language(db, transcript)
+    if not code:
+        if existing is not None:
+            db.delete(existing)
+    else:
+        if existing is None:
+            existing = models.ClientLanguage(agency_zoom_customer_id=customer_id, language=code)
+            db.add(existing)
+        existing.language = code
+        existing.set_by = admin
+        existing.set_at = datetime.utcnow()
+    db.commit()
+    return get_client_tags(id, request, db)
 
 
 def _assigned_agent_name(db: Session, transcript) -> Optional[str]:
@@ -3978,7 +4052,7 @@ def _note_email_body(db: Session, transcript, draft) -> str:
     # The language tag is part of the wording, so a tag changed in Agency Zoom
     # changes the fingerprint and the email follows it, the same way a corrected
     # note does
-    tag = _client_language_tag(transcript)
+    tag = _client_language_tag(transcript, db)
     if (draft is not None and (draft.body or "").strip()
             and draft.note_fingerprint == client_note_email.note_fingerprint(
                 transcript, agent, staff, tag)):
@@ -4006,13 +4080,13 @@ def _note_email_state(db: Session, transcript) -> dict:
     # email a client is entitled to know that before they press Send, and
     # whether it came from the client's tag or from the call itself is the part
     # they can do something about.
-    tag = _client_language_tag(transcript)
+    tag = _client_language_tag(transcript, db)
     language = client_note_email.resolve_language(transcript, tag)
 
     return {
         "language": language,
         "language_name": client_note_email.language_name(language),
-        "language_source": "tag" if tag else "call",
+        "language_source": _client_language_source(db, transcript, tag),
         "configured": alerts.is_smtp_configured(),
         "from_email": client_note_email.CLIENT_EMAIL_FROM,
         "subject": (draft.subject if draft else None) or client_note_email.SUBJECT,
@@ -4053,7 +4127,7 @@ def preview_note_email(id: str, request: Request, db: Session = Depends(get_db))
         try:
             body = client_note_email.compose(
                 transcript, _assigned_agent_name(db, transcript), _staff_names(db),
-                _client_language_tag(transcript))
+                _client_language_tag(transcript, db))
         except ValueError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         subject, state = client_note_email.SUBJECT, "not drafted yet"
@@ -4067,7 +4141,7 @@ def preview_note_email(id: str, request: Request, db: Session = Depends(get_db))
     # what the panel carries: whether this one could go, what is stopping it,
     # and which language it is written in
     blocker = _note_email_blocker(transcript, to_email)
-    preview_tag = _client_language_tag(transcript)
+    preview_tag = _client_language_tag(transcript, db)
     preview_language = client_note_email.resolve_language(transcript, preview_tag)
 
     return JSONResponse(content={
@@ -4083,7 +4157,7 @@ def preview_note_email(id: str, request: Request, db: Session = Depends(get_db))
         "blocked_reason": blocker,
         "needs_address": blocker == NO_ADDRESS_BLOCKER,
         "language_name": client_note_email.language_name(preview_language),
-        "language_source": "tag" if preview_tag else "call",
+        "language_source": _client_language_source(db, transcript, preview_tag),
     })
 
 
@@ -4124,7 +4198,7 @@ def save_note_email(id: str, data: ClientNoteEmailUpdate, request: Request, db: 
     # note itself changes and then gives way to it
     draft.note_fingerprint = client_note_email.note_fingerprint(
         transcript, _assigned_agent_name(db, transcript), _staff_names(db),
-        _client_language_tag(transcript))
+        _client_language_tag(transcript, db))
     db.commit()
 
     return JSONResponse(content=_note_email_state(db, transcript))
@@ -4152,7 +4226,7 @@ def _send_note_email(db: Session, transcript, sent_by: str,
         body = _note_email_body(db, transcript, draft)
     except ValueError as exc:
         return False, f"__blocked__{exc}"
-    if client_note_email.resolve_language(transcript, _client_language_tag(transcript)) == "es" and "-" * 40 not in body:
+    if client_note_email.resolve_language(transcript, _client_language_tag(transcript, db)) == "es" and "-" * 40 not in body:
         return False, "__blocked__The Spanish and English email copies must both be present before sending."
     if not body.strip():
         return False, "__blocked__There is no CRM note on this call to send."
@@ -4183,7 +4257,7 @@ def _send_note_email(db: Session, transcript, sent_by: str,
     draft.from_email = client_note_email.CLIENT_EMAIL_FROM
     draft.note_fingerprint = client_note_email.note_fingerprint(
         transcript, _assigned_agent_name(db, transcript), _staff_names(db),
-        _client_language_tag(transcript))
+        _client_language_tag(transcript, db))
     draft.sent_by = sent_by
     draft.error = None if sent else message
     draft.status = "sent" if sent else "failed"
