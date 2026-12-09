@@ -283,3 +283,5 @@
     .pagination { flex-wrap: wrap; text-align: center; }
     .pagination a { padding: 10px 12px; }
 }
+
+.on-behalf { color: #8a5b00; font-size: 0.72rem; font-weight: 600; }

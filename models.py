@@ -34,6 +34,21 @@ class Admin(Base):
     created_at = Column(TIMESTAMP, default=datetime.utcnow)
 
 
+class ThirdPartyNumber(Base):
+    """A phone number belonging to a carrier, mortgagee or other company.
+
+    Calls with these numbers are made on a client's behalf, so they are marked
+    that way as they arrive and never linked to a client by the number alone.
+    """
+
+    __tablename__ = "third_party_numbers"
+
+    digits = Column(String, primary_key=True)  # last ten digits
+    name = Column(String, nullable=False)
+    set_by = Column(String, nullable=True)
+    set_at = Column(TIMESTAMP, nullable=True)
+
+
 class ClientProducer(Base):
     """The producer an agent chose for an Agency Zoom client.
 
@@ -239,6 +254,11 @@ class TranscriptResponse(Base):
     agency_zoom_customer_id = Column(String, nullable=True)
     agency_zoom_customer_type = Column(String, nullable=True)
     agency_zoom_policy_number = Column(String, nullable=True)
+    # A call to or from a carrier, mortgagee or other company about a client,
+    # rather than with the client: the client is emailed what was done for
+    # them, and the number is not taken to be the client's.
+    on_behalf_of_client = Column(Boolean, nullable=True)
+    other_party = Column(String, nullable=True)
     agency_zoom_customer_name = Column(String, nullable=True)
     agency_zoom_due_date = Column(String, nullable=True)
     # Per follow-up task: its own due date, and the Agency Zoom task id once it

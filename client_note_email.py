@@ -356,6 +356,7 @@ def note_fingerprint(transcript: Any, assigned_name: Optional[str] = None,
         agent_name(transcript, assigned_name) or "",
         resolve_language(transcript, tag_language_code),
         greeting_name(transcript, staff_names),
+        "on-behalf:" + (other_party_name(transcript) if getattr(transcript, "on_behalf_of_client", None) else ""),
     ]
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:32]
 
@@ -526,6 +527,11 @@ def translate(text: str, language: str) -> Optional[str]:
     return translated or None
 
 
+def other_party_name(transcript: Any) -> str:
+    """Who an on-behalf call was with, as the client would read it."""
+    return _clean(getattr(transcript, "other_party", None)) or "your insurance company"
+
+
 def _message(transcript: Any, assigned_name: Optional[str],
              staff_names: Optional[set[str]] = None) -> str:
     """The client-facing wording, without the sign-off."""
@@ -536,12 +542,28 @@ def _message(transcript: Any, assigned_name: Optional[str],
     # own name as a field label reads like a database row.
     note = re.sub(r"^\s*Client:.*(?:\r?\n)+", "", note, count=1, flags=re.IGNORECASE).strip()
     who = agent_name(transcript, assigned_name)
+    when = format_call_time(getattr(transcript, "start_time", None), long=True)
+
+    if getattr(transcript, "on_behalf_of_client", None):
+        # The client was not on this call: say who we spoke to for them, so
+        # the email reads as an update on their behalf, not a recap of a
+        # conversation they do not remember having
+        opening = f"{who} from our office" if who else "Our office"
+        opening += f" spoke with {other_party_name(transcript)} on your behalf"
+        if when:
+            opening += f" on {when}"
+        return (
+            f"Hello {greeting_name(transcript, staff_names)},\n\n"
+            f"{opening}. Here is a summary of that call, which we added to your file "
+            f"for our record retention:\n\n"
+            f"{note}"
+        )
+
     # Without a name the sentence has to stand on its own rather than trail off
     # into "your conversation with ." or name the agency twice over.
     conversation = f"your conversation with {who}" if who else "your call"
     # When the call took place, so the client can tell which conversation this
     # is and the email stands as a dated record on their side as well as ours
-    when = format_call_time(getattr(transcript, "start_time", None), long=True)
     if when:
         conversation = f"{conversation} on {when}"
     conversation = f"{conversation} and the notes" if who or when else "the notes"

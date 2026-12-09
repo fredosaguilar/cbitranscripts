@@ -838,3 +838,23 @@ button {
     font-size: 0.78rem;
     margin: -6px 0 12px 26px;
 }
+
+/* Who the call was with: the client, or a carrier/mortgagee on their behalf */
+.call-party {
+    border: 1px solid #e7ece9;
+    border-radius: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0 0 16px;
+    padding: 10px 14px 12px;
+}
+.call-party legend { color: #123f42; font-size: 0.85rem; font-weight: 600; padding: 0 4px; }
+.call-party > label { align-items: flex-start; cursor: pointer; display: flex; font-size: 0.85rem; gap: 6px; }
+.call-party > label input { margin-top: 3px; }
+.call-party-details { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 4px; }
+.call-party-details[hidden] { display: none; }
+.call-party-details input[type="text"] { flex: 1 1 240px; }
+.call-party-details .remember { align-items: center; display: inline-flex; font-size: 0.78rem; gap: 5px; color: #4f5f5a; }
+.call-party-note { color: #66746f; font-size: 0.78rem; margin: 2px 0 0; }
+.call-party-note:empty { display: none; }

@@ -87,11 +87,17 @@ def compose(transcript: Any, producer: dict, client_name: Optional[str],
     when = client_note_email.format_call_time(getattr(transcript, "start_time", None), long=True)
     first_name = (producer.get("name") or "").split(" ")[0] or "there"
 
-    opening = f"{client} called"
-    if when:
-        opening += f" on {when}"
-    if handled_by:
-        opening += f" and spoke with {handled_by}"
+    if getattr(transcript, "on_behalf_of_client", None):
+        party = client_note_email.other_party_name(transcript)
+        opening = f"{handled_by or 'We'} spoke with {party} on {client}'s behalf"
+        if when:
+            opening += f" on {when}"
+    else:
+        opening = f"{client} called"
+        if when:
+            opening += f" on {when}"
+        if handled_by:
+            opening += f" and spoke with {handled_by}"
     policy = producer.get("policy")
     reason = f"You're the producer on their {policy} policy" if policy else "You're their producer"
 

@@ -1019,6 +1019,11 @@ def resolve_transcript_agency_zoom_match(transcript: Any, jwt_token: Optional[st
             "source": "linked",
         }
 
+    # On a call with a carrier or mortgagee the number is theirs, so whoever it
+    # happens to match in Agency Zoom is not the client the call was about
+    if getattr(transcript, "on_behalf_of_client", None):
+        return None
+
     token = jwt_token or zomm_agency_login()
     for attribute in ("client_number", "caller_number", "to_phoneNumber"):
         match = find_agency_zoom_match(getattr(transcript, attribute, None), jwt_token=token)
@@ -1368,6 +1373,10 @@ def create_agency_zoom_customer_note_for_transcript(
     call_time = format_call_time(getattr(transcript, "start_time", None))
     if call_time and not re.search(r"^call:", note, re.IGNORECASE | re.MULTILINE):
         header.append(f"Call: {call_time}")
+    other_party = _clean_string(getattr(transcript, "other_party", None))
+    if getattr(transcript, "on_behalf_of_client", None) and not re.search(
+            r"^call with:", note, re.IGNORECASE | re.MULTILINE):
+        header.append(f"Call with: {other_party or 'a third party'}, on the client's behalf")
     if header:
         note = "\n".join(header) + f"\n\n{note}"
 

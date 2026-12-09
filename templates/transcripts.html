@@ -199,6 +199,7 @@
                     <button type="button" class="az-button"
                             onclick="azOpen('{{ item.id }}', '{{ item.client_number or '' }}')">find in AZ</button>
                     {% endif %}
+                    {% if item.on_behalf_of_client %}<br><small class="on-behalf" title="Call with a carrier or mortgagee on the client's behalf">call with {{ item.other_party or "third party" }}</small>{% endif %}
                 </td>
                 <td data-label="Number">{{ item.client_number or "-" }}</td>
                 <td class="call-time" data-label="Call time">{{ item.start_time | call_time }}</td>

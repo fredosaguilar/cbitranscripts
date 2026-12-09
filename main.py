@@ -139,6 +139,8 @@ def on_startup():
         "ALTER TABLE transcript_responses ADD COLUMN IF NOT EXISTS producer_note_emailed_at TIMESTAMP",
         "ALTER TABLE transcript_responses ADD COLUMN IF NOT EXISTS producer_note_emailed_to VARCHAR",
         "ALTER TABLE transcript_responses ADD COLUMN IF NOT EXISTS agency_zoom_policy_number VARCHAR",
+        "ALTER TABLE transcript_responses ADD COLUMN IF NOT EXISTS on_behalf_of_client BOOLEAN",
+        "ALTER TABLE transcript_responses ADD COLUMN IF NOT EXISTS other_party VARCHAR",
         "ALTER TABLE transcript_responses ADD COLUMN IF NOT EXISTS extension_number VARCHAR",
         "ALTER TABLE transcript_responses ADD COLUMN IF NOT EXISTS extension_name VARCHAR",
         "ALTER TABLE transcript_responses ADD COLUMN IF NOT EXISTS queue_name VARCHAR",
@@ -909,20 +911,67 @@ def _last_ten_digits(value) -> str:
     return digits[-10:] if len(digits) >= 10 else ""
 
 
+def _call_digits(transcript) -> str:
+    return _last_ten_digits(transcript.client_number) or _last_ten_digits(transcript.caller_number)
+
+
+def _known_third_party(db: Session, transcript):
+    """The carrier or mortgagee this call's number belongs to, if it is one we know."""
+    digits = _call_digits(transcript)
+    if not digits:
+        return None
+    return db.query(models.ThirdPartyNumber).filter(models.ThirdPartyNumber.digits == digits).first()
+
+
+def _apply_known_third_party(db: Session, transcript) -> bool:
+    """Mark a call with a known carrier or mortgagee number as made on a client's behalf.
+
+    Only when nobody has said either way for this call, so an agent's choice
+    on the call page is never overridden.
+    """
+    if getattr(transcript, "on_behalf_of_client", None) is not None:
+        return False
+    known = _known_third_party(db, transcript)
+    if known is None:
+        return False
+    transcript.on_behalf_of_client = True
+    transcript.other_party = known.name
+    return True
+
+
+# Words that turn up when an agent is on the phone with a carrier or lender
+# about a client. Only ever a suggestion on the page; the agent decides.
+_ON_BEHALF_HINTS = re.compile(
+    r"\b(on behalf of|our (?:mutual )?(?:client|insured)|the insured|named insured|mortgagee|lienholder|"
+    r"loss payee|escrow|underwrit\w*|agency code|agent code|producer code|calling from \w+ insurance)\b",
+    re.IGNORECASE)
+
+
+def _looks_on_behalf(transcript) -> bool:
+    text = " ".join(filter(None, [getattr(transcript, "transcription", None),
+                                  getattr(transcript, "reason_for_call", None)]))
+    return len(_ON_BEHALF_HINTS.findall(text[:20000])) >= 2
+
+
 def _reuse_known_agency_zoom_link(db: Session, transcript) -> bool:
     """Copy an Agency Zoom link from an earlier call with the same number.
 
     Linking a caller once should keep every later call from that number
     attached to the same customer or lead.
     """
-    digits = _last_ten_digits(transcript.client_number) or _last_ten_digits(transcript.caller_number)
+    digits = _call_digits(transcript)
     if not digits:
+        return False
+    # A carrier's or lender's number is shared by every client they call about
+    if getattr(transcript, "on_behalf_of_client", None) or _known_third_party(db, transcript):
         return False
 
     candidates = (
         db.query(models.TranscriptResponse)
         .filter(models.TranscriptResponse.agency_zoom_customer_id.isnot(None))
         .filter(models.TranscriptResponse.id != transcript.id)
+        .filter(or_(models.TranscriptResponse.on_behalf_of_client.is_(None),
+                    models.TranscriptResponse.on_behalf_of_client.is_(False)))
         .filter(
             or_(
                 models.TranscriptResponse.client_number.like(f"%{digits[-7:]}%"),
@@ -1876,6 +1925,10 @@ def agency_zoom_search(id: str, request: Request, db: Session = Depends(get_db))
             (_clean_string(transcript.client_name), "client name"),
             (_clean_string(transcript.from_name), "caller name"),
         ]
+        if transcript.on_behalf_of_client:
+            # The number and caller ID are the carrier's; only the client's
+            # name from the call can find the client
+            attempts = [(_clean_string(transcript.client_name), "client name")]
         attempts = [(value, label) for value, label in attempts if value]
 
     if not attempts:
@@ -2425,7 +2478,9 @@ def agency_zoom_link(
 
     # Optionally apply the same link to every other call from this number
     also_updated = 0
-    if apply_to_number.strip().lower() in {"1", "true", "yes", "on"}:
+    # Never for a carrier's or lender's number: those calls are about many clients
+    if (apply_to_number.strip().lower() in {"1", "true", "yes", "on"}
+            and not transcript.on_behalf_of_client and _known_third_party(db, transcript) is None):
         digits = _last_ten_digits(transcript.client_number) or _last_ten_digits(transcript.caller_number)
         if digits:
             siblings = (
@@ -2441,7 +2496,7 @@ def agency_zoom_link(
             )
             for sibling in siblings:
                 sibling_digits = _last_ten_digits(sibling.client_number) or _last_ten_digits(sibling.caller_number)
-                if sibling_digits != digits:
+                if sibling_digits != digits or sibling.on_behalf_of_client:
                     continue
                 sibling.agency_zoom_customer_id = linked_id
                 sibling.agency_zoom_customer_type = linked_type
@@ -2750,6 +2805,7 @@ def create_transcript(
     # If this caller was matched to an Agency Zoom record on an earlier call,
     # carry that link forward instead of re-searching.
     try:
+        _apply_known_third_party(db, new_transcript)
         _reuse_known_agency_zoom_link(db, new_transcript)
     except Exception:
         logger.exception("Could not reuse a previous Agency Zoom link for %s", new_transcript.recordingID)
@@ -3064,11 +3120,54 @@ def transcript_detail(id: str, request: Request, db: Session = Depends(get_db)):
     transcript = db.query(models.TranscriptResponse).filter(models.TranscriptResponse.id == id).first()
     error_message = request.query_params.get("error")
     _clean_stored_note(db, transcript)
+    if transcript is not None and _apply_known_third_party(db, transcript):
+        db.commit()
     return render_template(
         request,
         "transcript_detail.html",
-        {"transcript": transcript, "error_message": error_message, "agents": _agent_choices(db)},
+        {"transcript": transcript, "error_message": error_message, "agents": _agent_choices(db),
+         "on_behalf_hint": transcript is not None and transcript.on_behalf_of_client is None
+                           and _looks_on_behalf(transcript)},
     )
+
+
+@app.post("/api/transcripts/{id}/call-party")
+# Say whether the call was with the client, or with a carrier or mortgagee on their behalf.
+def set_call_party(id: str, request: Request, on_behalf: str = Form(""), other_party: str = Form(""),
+                   remember_number: str = Form(""), db: Session = Depends(get_db)):
+    admin = get_logged_in_admin(request, db)
+    if not admin:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    transcript = _load_transcript_or_404(db, id)
+    behalf = on_behalf.strip().lower() in {"1", "true", "yes", "on"}
+    party = _clean_string(other_party)
+    if behalf and not party:
+        raise HTTPException(status_code=400, detail="Say who the call was with, such as the carrier or mortgagee.")
+
+    transcript.on_behalf_of_client = behalf
+    transcript.other_party = party if behalf else None
+
+    # Remembering the number marks later calls with it the same way; saying a
+    # call was with the client forgets it, since the number is evidently theirs
+    digits = _call_digits(transcript)
+    known = _known_third_party(db, transcript)
+    remembered = None
+    if behalf and digits and remember_number.strip().lower() in {"1", "true", "yes", "on"}:
+        if known is None:
+            known = models.ThirdPartyNumber(digits=digits, name=party)
+            db.add(known)
+        known.name = party
+        known.set_by = getattr(admin, "username", None)
+        known.set_at = datetime.utcnow()
+        remembered = party
+    elif not behalf and known is not None:
+        db.delete(known)
+    db.commit()
+    return JSONResponse(content={
+        "on_behalf": bool(transcript.on_behalf_of_client),
+        "other_party": transcript.other_party,
+        "remembered": remembered,
+    })
 
 
 @app.get("/api/transcripts/{id}/agencyzoom/status")
