@@ -520,33 +520,75 @@ button {
 
 .search-row input { flex: 1 1 280px; }
 
-.search-mode {
-    display: flex;
-    gap: 16px;
-    margin-bottom: 8px;
-    font-size: 0.85rem;
+/* Search results: the customer and each of its policies side by side */
+.az-row {
+    display: grid;
+    gap: 8px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+    padding: 4px 0;
 }
-.search-mode label { align-items: center; cursor: pointer; display: inline-flex; gap: 5px; }
-
-.az-policy-row {
+.az-row.az-head {
+    color: #66746f;
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    padding-bottom: 2px;
+    text-transform: uppercase;
+}
+.az-row + .az-row:not(.az-continued) { border-top: 1px solid #e7ece9; padding-top: 8px; }
+.az-pick {
+    background: #fff;
+    border: 1px solid #dfe6e2;
+    border-radius: 10px;
+    box-shadow: none;
+    color: #123f42;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    font: inherit;
+    gap: 2px;
+    justify-content: flex-start;
+    align-items: flex-start;
+    min-width: 0;
+    padding: 8px 10px;
+    text-align: left;
+    white-space: normal;
+    width: 100%;
+}
+.az-pick small, .az-pick b { overflow-wrap: anywhere; }
+.az-pick:hover, .az-pick:focus-visible { background: #f1f8f5; border-color: #15825a; }
+.az-pick b { font-size: 0.9rem; }
+.az-pick small { color: #4f5f5a; font-size: 0.76rem; }
+.az-continued .az-customer { opacity: 0.55; }
+.az-title { align-items: center; display: flex; flex-wrap: wrap; gap: 4px 8px; }
+.az-badge { color: #15825a; font-size: 0.7rem; font-weight: 600; }
+.az-none {
     align-items: center;
-    border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+    border: 1px dashed #dfe6e2;
+    border-radius: 10px;
+    color: #66746f;
     display: flex;
-    gap: 10px;
-    padding: 7px 0;
+    font-size: 0.8rem;
+    padding: 8px 10px;
 }
-.az-policy-row.inactive { opacity: 0.6; }
-.az-policy-row .policy-status {
+.az-policy.inactive { opacity: 0.6; }
+.az-policy .policy-status {
     background: #edf7f2;
     border-radius: 999px;
     color: #207554;
-    font-size: 0.7rem;
+    font-size: 0.68rem;
     font-weight: 600;
-    margin-left: 6px;
     padding: 1px 7px;
 }
-.az-policy-row.inactive .policy-status { background: #f1f1f1; color: #66746f; }
-.az-policy-row .policy-producer { color: #123f42; font-weight: 600; }
+.az-policy.inactive .policy-status { background: #f1f1f1; color: #66746f; }
+.az-policy .policy-producer { color: #123f42; font-weight: 600; }
+.az-hint { color: #66746f; font-size: 0.76rem; margin-top: 8px; }
+
+@media (max-width: 640px) {
+    .az-row { grid-template-columns: 1fr; gap: 4px; }
+    .az-row.az-head { display: none; }
+    .az-continued .az-customer { display: none; }
+}
 
 .match-status {
     border-radius: 12px;
