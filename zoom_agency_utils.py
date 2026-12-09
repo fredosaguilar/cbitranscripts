@@ -1034,11 +1034,21 @@ def _policy_matches_call(policy: dict[str, Any], policy_type: Optional[str]) -> 
     return bool(wanted & set(re.findall(r"[a-z]+", name.lower())))
 
 
-def _choose_policy_producer(policies: list[dict[str, Any]], policy_type: Optional[str]) -> Optional[dict[str, Any]]:
+def _same_policy_number(a: Any, b: Any) -> bool:
+    clean = lambda value: re.sub(r"[^a-z0-9]", "", str(value or "").lower())
+    return bool(clean(a)) and clean(a) == clean(b)
+
+
+def _choose_policy_producer(policies: list[dict[str, Any]], policy_type: Optional[str],
+                            policy_number: Optional[str] = None) -> Optional[dict[str, Any]]:
     """The producer on the policy this call concerns, else on most of the client's active policies."""
     with_producer = [p for p in policies if _clean_int(p.get("agentId")) or _clean_string(p.get("agentName"))]
     if not with_producer:
         return None
+    # A call linked to one policy goes to that policy's producer
+    linked = [p for p in with_producer if _same_policy_number(p.get("policyNumber"), policy_number)]
+    if linked:
+        with_producer = linked
     active = [p for p in with_producer if _clean_int(p.get("status")) in _ACTIVE_POLICY_STATUSES]
     pool = active or with_producer
     matching = [p for p in pool if _policy_matches_call(p, policy_type)]
@@ -1078,6 +1088,7 @@ def find_agency_zoom_producer(
     record_type: Optional[str] = None,
     policy_type: Optional[str] = None,
     jwt_token: Optional[str] = None,
+    policy_number: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
     """Who the client's producer is, with the email to reach them at.
 
@@ -1101,7 +1112,7 @@ def find_agency_zoom_producer(
             except Exception as exc:
                 logger.warning("Could not read %s for customer %s: %s", suffix, record_id, exc)
                 continue
-            producer = _choose_policy_producer(policies, policy_type)
+            producer = _choose_policy_producer(policies, policy_type, policy_number)
             if producer:
                 break
 
@@ -1132,6 +1143,95 @@ def find_agency_zoom_producer(
     else:
         producer.setdefault("email", None)
     return producer
+
+
+_POLICY_STATUS_NAMES = {0: "Inactive", 1: "Active", 2: "Pending", 3: "Upcoming",
+                        11: "Voided", 12: "Expired", 100: "Unknown"}
+
+
+def list_agency_zoom_policies(customer_id: Any, jwt_token: Optional[str] = None) -> list[dict[str, Any]]:
+    """A customer's policies, HawkSoft-synced and written, one entry per policy number."""
+    token = jwt_token or zomm_agency_login()
+    found: list[dict[str, Any]] = []
+    for suffix in ("ams-policies", "policies"):
+        try:
+            records = _policy_records(_get_json(
+                f"{AGENCY_ZOOM_CUSTOMERS_URL}/{customer_id}/{suffix}", token,
+                f"list the policies of customer {customer_id}"))
+        except Exception as exc:
+            logger.warning("Could not read %s for customer %s: %s", suffix, customer_id, exc)
+            continue
+        for record in records:
+            number = _clean_string(record.get("policyNumber"))
+            if number and any(_same_policy_number(number, kept["number"]) for kept in found):
+                continue
+            status = _clean_int(record.get("status"))
+            found.append({
+                "number": number,
+                "type": _clean_string(record.get("policyTypeName")),
+                "carrier": _clean_string(record.get("carrierName") or record.get("carrier")),
+                "status": _POLICY_STATUS_NAMES.get(status) if status is not None else None,
+                "active": status in _ACTIVE_POLICY_STATUSES if status is not None else True,
+                "producer_id": _clean_int(record.get("agentId")),
+                "producer": _clean_string(record.get("agentName")),
+                "effective": _clean_string(record.get("effectiveDate")),
+                "expires": _clean_string(record.get("expiryDate")),
+            })
+    return found
+
+
+POLICY_SEARCH_MAX_CUSTOMERS = int(os.getenv("AGENCY_ZOOM_POLICY_SEARCH_MAX_CUSTOMERS", "8"))
+
+
+def search_agency_zoom_policies(query: Any, jwt_token: Optional[str] = None) -> list[dict[str, Any]]:
+    """Policies of the customers whose name matches, or that carry a matching policy number.
+
+    Agency Zoom has no policy search of its own, so customers are found first --
+    by name from the directory, and by policy number through the customer
+    search's policyNumber filter -- and their policies listed. Only policies
+    that really carry the number are kept, in case the filter is ignored.
+    """
+    text = _clean_string(query)
+    if not text:
+        return []
+    token = jwt_token or zomm_agency_login()
+
+    customers = search_agency_zoom_customers(text, jwt_token=token)[:POLICY_SEARCH_MAX_CUSTOMERS]
+    by_number = False
+    if not customers and re.search(r"\d", text):
+        by_number = True
+        try:
+            response = requests.post(
+                AGENCY_ZOOM_CUSTOMERS_URL,
+                json={"policyNumber": text, "page": 0, "pageSize": POLICY_SEARCH_MAX_CUSTOMERS},
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                timeout=REQUEST_TIMEOUT,
+            )
+            _raise_for_agency_zoom(response, "search customers by policy number")
+            customers = [_candidate_summary(record, "customer")
+                         for record in _extract_candidate_records(_parse_response(response))]
+        except Exception as exc:
+            logger.warning("Agency Zoom policy number search failed: %s", exc)
+            customers = []
+
+    employees = {_clean_int(e.get("id")): e.get("name") for e in list_agency_zoom_employees(jwt_token=token)}
+    wanted = re.sub(r"[^a-z0-9]", "", text.lower())
+    results: list[dict[str, Any]] = []
+    for customer in customers:
+        if not customer.get("id"):
+            continue
+        for policy in list_agency_zoom_policies(customer["id"], jwt_token=token):
+            if by_number and wanted not in re.sub(r"[^a-z0-9]", "", (policy["number"] or "").lower()):
+                continue
+            results.append({
+                **policy,
+                "producer": policy["producer"] or employees.get(policy["producer_id"]),
+                "customer_id": customer["id"],
+                "customer_name": customer.get("name"),
+                "phone": customer.get("phone"),
+            })
+    results.sort(key=lambda r: (not r["active"], (r["customer_name"] or "").lower(), r["type"] or ""))
+    return results
 
 
 # Create an Agency Zoom customer note using the transcript CRM note.

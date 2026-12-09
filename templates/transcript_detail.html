@@ -49,9 +49,16 @@
             <div class="step-card">
                 <h3>Find the client record</h3>
         <div id="azStatus" style="margin-bottom:10px;">Checking…</div>
+                <div class="search-mode" role="radiogroup" aria-label="Search AgencyZoom by">
+                    <label><input type="radio" name="azMode" value="customer" checked onchange="azModeChanged()"> Customer</label>
+                    <label><input type="radio" name="azMode" value="policy" onchange="azModeChanged()"> By policy</label>
+                </div>
                 <div class="search-row">
             <input type="text" id="azQuery" placeholder="Search by phone, name, or email…"
-                           value="{{ transcript.client_number or '' }}">
+                           value="{{ transcript.client_number or '' }}"
+                           data-phone="{{ transcript.client_number or '' }}"
+                           data-name="{{ transcript.client_name or transcript.from_name or '' }}"
+                           onkeydown="if (event.key === 'Enter') { event.preventDefault(); azSearch(); }">
                     <button type="button" onclick="azSearch()">Search AgencyZoom</button>
             {% if transcript.agency_zoom_customer_id %}
                     <button type="button" class="btn-secondary" onclick="azLink('', '', '')">Unlink</button>
@@ -293,11 +300,15 @@
 <script>
     const AZ_TRANSCRIPT_ID = "{{ transcript.id }}";
     let clientMatchReady = false;
+    // Every approved note goes to the client's producer, so one has to be
+    // assigned -- with an email -- before approving. null until it is known.
+    let producerProblem = "Checking the producer…";
     function refreshReviewRequirements() {
         const reviewed = document.getElementById("crmReviewed").checked;
         document.getElementById("reviewRequirements").textContent =
             !clientMatchReady ? "Required: link the client to AgencyZoom." :
-            !reviewed ? "Required: read and confirm the CRM note." : "Both requirements complete. Ready to approve.";
+            producerProblem ? `Required: ${producerProblem}` :
+            !reviewed ? "Required: read and confirm the CRM note." : "All requirements complete. Ready to approve.";
     }
     // The confirmation is a statement somebody made about this note, so it is
     // kept on the call rather than on the page: reloading, linking a client or
@@ -358,12 +369,67 @@
         }
     }
 
+    function azMode() {
+        const picked = document.querySelector('input[name="azMode"]:checked');
+        return picked ? picked.value : "customer";
+    }
+
+    // Switching modes swaps the starting text: the phone number for a customer
+    // search, the client's name for a policy search -- unless someone typed.
+    function azModeChanged() {
+        const input = document.getElementById("azQuery");
+        const policy = azMode() === "policy";
+        input.placeholder = policy ? "Customer name or policy number…" : "Search by phone, name, or email…";
+        if (input.value.trim() === "" || input.value === input.dataset.phone || input.value === input.dataset.name) {
+            input.value = policy ? input.dataset.name : input.dataset.phone;
+        }
+        document.getElementById("azResults").innerHTML = "";
+    }
+
+    function azPolicyRow(p) {
+        const row = document.createElement("div");
+        row.className = "az-policy-row" + (p.active ? "" : " inactive");
+
+        const info = document.createElement("div");
+        info.style.flex = "1";
+        const title = document.createElement("b");
+        title.textContent = (p.type || "Policy") + (p.number ? ` ${p.number}` : "");
+        info.appendChild(title);
+        if (p.status) {
+            const badge = document.createElement("span");
+            badge.className = "policy-status";
+            badge.textContent = p.status;
+            info.appendChild(badge);
+        }
+        info.appendChild(document.createElement("br"));
+        const who = document.createElement("small");
+        who.textContent = `${p.customer_name || "(no name)"} — customer #${p.customer_id}` +
+            (p.carrier ? ` · ${p.carrier}` : "");
+        info.appendChild(who);
+        info.appendChild(document.createElement("br"));
+        const producer = document.createElement("small");
+        producer.className = "policy-producer";
+        producer.textContent = "Producer: " + (p.producer || "none set");
+        info.appendChild(producer);
+
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = "Link";
+        button.title = "Link this customer; the note goes to this policy's producer";
+        button.addEventListener("click", () => azLink(p.customer_id, "customer", p.customer_name || "", p.number || ""));
+
+        row.appendChild(info);
+        row.appendChild(button);
+        return row;
+    }
+
     async function azSearch() {
         const q = document.getElementById("azQuery").value.trim();
+        const mode = azMode();
         const results = document.getElementById("azResults");
         results.textContent = "Searching…";
         try {
-            const res = await fetch(`/api/transcripts/${AZ_TRANSCRIPT_ID}/agencyzoom/search?q=${encodeURIComponent(q)}`);
+            const res = await fetch(`/api/transcripts/${AZ_TRANSCRIPT_ID}/agencyzoom/search?mode=${mode}&q=${encodeURIComponent(q)}`);
             if (!res.ok) {
                 let detail = "";
                 try { detail = (await res.json()).detail || ""; } catch (err) { /* no body */ }
@@ -372,6 +438,19 @@
             }
             const data = await res.json();
             results.textContent = "";
+            if (mode === "policy") {
+                if (!data.results || data.results.length === 0) {
+                    results.innerHTML = "<i>No policies found for that customer name or policy number.</i>";
+                    return;
+                }
+                const summary = document.createElement("div");
+                summary.style.cssText = "font-size:0.82rem; opacity:0.8; margin-bottom:6px;";
+                summary.textContent = `${data.results.length} polic${data.results.length === 1 ? "y" : "ies"}` +
+                    (data.query ? ` for "${data.query}"` : "");
+                results.appendChild(summary);
+                data.results.forEach(p => results.appendChild(azPolicyRow(p)));
+                return;
+            }
             if (!data.results || data.results.length === 0) {
                 results.innerHTML =
                     "<i>Nothing found by phone, client name, or caller name. Try a different spelling, " +
@@ -422,11 +501,12 @@
         }
     }
 
-    async function azLink(customerId, customerType, customerName) {
+    async function azLink(customerId, customerType, customerName, policyNumber) {
         const body = new FormData();
         body.append("customer_id", customerId);
         body.append("customer_type", customerType || "customer");
         body.append("customer_name", customerName || "");
+        body.append("policy_number", policyNumber || "");
         // This call only. Linking from the review page is a judgement about the
         // call in front of the agent, not about every call that number ever made.
         body.append("apply_to_number", "false");
@@ -444,7 +524,8 @@
             // is only ever shown for a link that really was saved.
             const data = await res.json();
             const extra = data.also_updated ? ` (and ${data.also_updated} other call${data.also_updated === 1 ? "" : "s"})` : "";
-            showToast((data.linked ? `Linked to ${data.customer_name || "Agency Zoom"}` : "Agency Zoom link cleared") + extra);
+            showToast((data.linked ? `Linked to ${data.customer_name || "Agency Zoom"}` : "Agency Zoom link cleared") +
+                (data.linked && data.policy_number ? ` (policy ${data.policy_number})` : "") + extra);
             document.getElementById("azResults").innerHTML = "";
             await azLoadStatus();
             loadProducer();
@@ -800,6 +881,11 @@
             document.getElementById("clientSection").scrollIntoView({behavior: "smooth"});
             return false;
         }
+        if (producerProblem) {
+            showToast(producerProblem);
+            document.getElementById("clientSection").scrollIntoView({behavior: "smooth"});
+            return false;
+        }
         if (!document.getElementById("crmReviewed").checked || !document.getElementById("crmNoteInput").value.trim()) {
             showToast("Read and confirm the CRM note before approving.");
             document.getElementById("crmNoteInput").focus();
@@ -1062,9 +1148,19 @@
             data = await response.json();
         } catch (error) {
             cell.textContent = "-";
+            // The server checks again on approval, so a failed lookup here
+            // does not hold the agent up
+            producerProblem = null;
+            refreshReviewRequirements();
             return;
         }
         const producer = data.producer;
+        producerProblem = !data.required || !data.linked ? null
+            : data.error ? null
+            : !producer ? "assign the producer for this client under Match the client."
+            : !producer.email ? `${producer.name || "The producer"} has no email in Agency Zoom; choose another producer.`
+            : null;
+        refreshReviewRequirements();
         cell.textContent = producer ? producer.name || "Unnamed producer" : (data.linked ? "None in Agency Zoom" : "Link the client first");
         cell.title = producer && producer.policy ? `Producer on ${producer.policy}`
             : producer && producer.source === "chosen" ? "Chosen here for this client" : "";
@@ -1097,7 +1193,7 @@
         if (!data.linked) { picker.hidden = true; return; }
         const producer = data.producer;
         // Open straight away when there is nobody; otherwise behind a "change" link
-        picker.hidden = !!producer;
+        picker.hidden = !!producer && !!producer.email;
         if (producer) {
             const change = document.createElement("button");
             change.type = "button";

@@ -58,6 +58,7 @@ from zoom_agency_utils import (
     normalize_follow_up_task,
     resolve_transcript_agency_zoom_match,
     search_agency_zoom_customers,
+    search_agency_zoom_policies,
     search_agency_zoom_leads,
 )
 
@@ -136,6 +137,7 @@ def on_startup():
         "ALTER TABLE transcript_responses ADD COLUMN IF NOT EXISTS agency_zoom_note_posted_at TIMESTAMP",
         "ALTER TABLE transcript_responses ADD COLUMN IF NOT EXISTS producer_note_emailed_at TIMESTAMP",
         "ALTER TABLE transcript_responses ADD COLUMN IF NOT EXISTS producer_note_emailed_to VARCHAR",
+        "ALTER TABLE transcript_responses ADD COLUMN IF NOT EXISTS agency_zoom_policy_number VARCHAR",
         "ALTER TABLE transcript_responses ADD COLUMN IF NOT EXISTS extension_number VARCHAR",
         "ALTER TABLE transcript_responses ADD COLUMN IF NOT EXISTS extension_name VARCHAR",
         "ALTER TABLE transcript_responses ADD COLUMN IF NOT EXISTS queue_name VARCHAR",
@@ -1863,6 +1865,24 @@ def agency_zoom_search(id: str, request: Request, db: Session = Depends(get_db))
         raise HTTPException(status_code=404, detail="Transcript not found")
 
     explicit_query = _clean_string(request.query_params.get("q"))
+    if request.query_params.get("mode") == "policy":
+        # By policy: the customer's name (or a policy number) finds their
+        # policies, each with the producer on it
+        query = explicit_query or _clean_string(transcript.client_name) or _clean_string(transcript.from_name)
+        if not query:
+            return JSONResponse(content={"mode": "policy", "query": None, "query_label": None, "results": []})
+        try:
+            policies = search_agency_zoom_policies(query)
+        except Exception as exc:
+            logger.exception("Agency Zoom policy search failed for transcript %s", id)
+            raise HTTPException(status_code=502, detail=f"Agency Zoom search failed: {exc}") from exc
+        return JSONResponse(content={
+            "mode": "policy",
+            "query": query,
+            "query_label": "your search" if explicit_query else "client name",
+            "results": policies,
+        })
+
     if explicit_query:
         attempts = [(explicit_query, "your search")]
     else:
@@ -2375,6 +2395,7 @@ def agency_zoom_link(
     customer_type: str = Form("customer"),
     customer_name: str = Form(""),
     apply_to_number: str = Form(""),
+    policy_number: str = Form(""),
     db: Session = Depends(get_db),
 ):
     if not get_logged_in_admin(request, db):
@@ -2392,6 +2413,8 @@ def agency_zoom_link(
     transcript.agency_zoom_customer_id = linked_id
     transcript.agency_zoom_customer_type = linked_type
     transcript.agency_zoom_customer_name = linked_name
+    # Linked from a policy: that policy's producer is the one emailed
+    transcript.agency_zoom_policy_number = _clean_string(policy_number) if linked_id else None
     # The note follows the link immediately: the page shows the change, and the
     # email built from the note is right before anybody presses send.
     # The names the analysis used for the caller, which the linked customer's
@@ -2438,6 +2461,7 @@ def agency_zoom_link(
         "customer_id": transcript.agency_zoom_customer_id,
         "customer_type": transcript.agency_zoom_customer_type,
         "customer_name": transcript.agency_zoom_customer_name,
+        "policy_number": transcript.agency_zoom_policy_number,
         "crm_note": transcript.crm_note,
         "also_updated": also_updated,
     })
@@ -3176,7 +3200,27 @@ def _producer_for_transcript(db: Session, transcript) -> Optional[dict]:
         }
     return find_agency_zoom_producer(
         record_id, record_type=transcript.agency_zoom_customer_type,
-        policy_type=_clean_string(transcript.policy_type))
+        policy_type=_clean_string(transcript.policy_type),
+        policy_number=_clean_string(getattr(transcript, "agency_zoom_policy_number", None)))
+
+
+def _producer_approval_error(db: Session, transcript) -> Optional[str]:
+    """Why the call cannot be approved yet for want of a producer, or None.
+
+    Every approved call's note goes to the client's producer, so the producer
+    has to be known -- and reachable -- before the call is approved.
+    """
+    try:
+        producer = _producer_for_transcript(db, transcript)
+    except Exception as exc:
+        logger.exception("Could not look up the producer of transcript %s", transcript.id)
+        return f"Could not look up the producer in Agency Zoom ({exc}). Choose the producer on this page, then approve."
+    if not producer or not (producer.get("name") or producer.get("employee_id")):
+        return "Assign the producer for this client (under Match the client) before approving this call."
+    if not producer.get("email"):
+        return (f"{producer.get('name') or 'The producer'} has no email address in Agency Zoom, "
+                "so the note cannot be sent. Choose another producer, or add the address in Agency Zoom.")
+    return None
 
 
 def _email_producer(db: Session, transcript) -> tuple[bool, str]:
@@ -3236,6 +3280,7 @@ def get_transcript_producer(id: str, request: Request, db: Session = Depends(get
         "linked": bool(_clean_string(transcript.agency_zoom_customer_id)),
         "emailed_at": transcript.producer_note_emailed_at.isoformat() if transcript.producer_note_emailed_at else None,
         "emailed_to": transcript.producer_note_emailed_to,
+        "required": PRODUCER_NOTE_EMAILS_ENABLED and transcript.producer_note_emailed_at is None,
         "error": error,
     })
 
@@ -3325,6 +3370,8 @@ def update_status(
             error = "Link the client to AgencyZoom before approving this call."
         elif not crm_reviewed or not crm_note:
             error = "Read and confirm the CRM note before approving this call."
+        elif PRODUCER_NOTE_EMAILS_ENABLED and transcript.producer_note_emailed_at is None:
+            error = _producer_approval_error(db, transcript)
         if error:
             return render_template(request, "transcript_detail.html",
                 {"transcript": transcript, "error_message": error}, status_code=400)
