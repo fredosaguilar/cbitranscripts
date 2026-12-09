@@ -858,3 +858,18 @@ button {
 .call-party-details .remember { align-items: center; display: inline-flex; font-size: 0.78rem; gap: 5px; color: #4f5f5a; }
 .call-party-note { color: #66746f; font-size: 0.78rem; margin: 2px 0 0; }
 .call-party-note:empty { display: none; }
+
+/* The client's Agency Zoom tags and the language their emails go in */
+.tag-list { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+.tag-chip {
+    background: #eef3f1;
+    border-radius: 999px;
+    color: #123f42;
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 2px 8px;
+}
+.tag-chip.chosen { background: #fff7e2; color: #8a5b00; }
+#clientLanguageSelect { font-size: 0.8rem; max-width: 190px; padding: 4px 6px; }
+.language-note { color: #66746f; display: block; font-size: 0.72rem; font-weight: 400; margin-top: 3px; }
+.context-list dt label { color: inherit; font-size: inherit; font-weight: inherit; margin: 0; }

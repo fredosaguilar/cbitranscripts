@@ -49,6 +49,21 @@ class ThirdPartyNumber(Base):
     set_at = Column(TIMESTAMP, nullable=True)
 
 
+class ClientLanguage(Base):
+    """The language an agent set for an Agency Zoom client on a call page.
+
+    Takes precedence over the client's Agency Zoom tags, and is what their
+    note emails are written in from then on.
+    """
+
+    __tablename__ = "client_languages"
+
+    agency_zoom_customer_id = Column(String, primary_key=True)
+    language = Column(String, nullable=False)  # "en" or "es"
+    set_by = Column(String, nullable=True)
+    set_at = Column(TIMESTAMP, nullable=True)
+
+
 class ClientProducer(Base):
     """The producer an agent chose for an Agency Zoom client.
 
