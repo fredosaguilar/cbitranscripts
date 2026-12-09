@@ -47,11 +47,33 @@
         </div>
         <div class="review-grid">
             <div class="step-card">
+                {# Calls to a carrier or mortgagee are about a client who was not on
+                   the line: the number is theirs, and the client is emailed what
+                   was done for them rather than a recap of "your conversation" #}
+                <fieldset class="call-party" id="callParty">
+                    <legend>Who was this call with?</legend>
+                    <label><input type="radio" name="callParty" value="client"
+                        {% if not transcript.on_behalf_of_client %}checked{% endif %} onchange="callPartyChanged()"> The client</label>
+                    <label><input type="radio" name="callParty" value="behalf"
+                        {% if transcript.on_behalf_of_client %}checked{% endif %} onchange="callPartyChanged()"> A carrier, mortgagee or other company, on the client's behalf</label>
+                    <div class="call-party-details" id="callPartyDetails" {% if not transcript.on_behalf_of_client %}hidden{% endif %}>
+                        <input type="text" id="otherParty" placeholder="Who: e.g. Progressive, Wells Fargo Home Mortgage"
+                               value="{{ transcript.other_party or '' }}"
+                               onkeydown="if (event.key === 'Enter') { event.preventDefault(); saveCallParty(); }">
+                        <label class="remember"><input type="checkbox" id="rememberNumber" checked>
+                            Remember {{ transcript.client_number or transcript.caller_number or "this number" }} as theirs</label>
+                        <button type="button" onclick="saveCallParty()">Save</button>
+                    </div>
+                    <p class="call-party-note" id="callPartyNote">
+                    {% if transcript.on_behalf_of_client %}The client is emailed that we spoke with {{ transcript.other_party or "a third party" }} on their behalf. Search for the client by name below.
+                    {% elif on_behalf_hint %}This sounds like a call with a carrier or lender about a client. If so, choose the second option.
+                    {% endif %}</p>
+                </fieldset>
                 <h3>Find the client record</h3>
         <div id="azStatus" style="margin-bottom:10px;">Checking…</div>
                 <div class="search-row">
             <input type="text" id="azQuery" placeholder="Phone, customer name, email, or policy number…"
-                           value="{{ transcript.client_number or '' }}"
+                           value="{{ (transcript.client_name or '') if transcript.on_behalf_of_client else (transcript.client_number or '') }}"
                            onkeydown="if (event.key === 'Enter') { event.preventDefault(); azSearch(); }">
                     <button type="button" onclick="azSearch()">Search AgencyZoom</button>
             {% if transcript.agency_zoom_customer_id %}
@@ -360,6 +382,47 @@
             clientMatchReady = false;
             refreshReviewRequirements();
             return false;
+        }
+    }
+
+    function callPartyChanged() {
+        const behalf = document.querySelector('input[name="callParty"]:checked').value === "behalf";
+        document.getElementById("callPartyDetails").hidden = !behalf;
+        if (behalf) document.getElementById("otherParty").focus();
+        else saveCallParty();
+    }
+
+    async function saveCallParty() {
+        const behalf = document.querySelector('input[name="callParty"]:checked').value === "behalf";
+        const party = document.getElementById("otherParty").value.trim();
+        if (behalf && !party) {
+            showToast("Say who the call was with first.");
+            document.getElementById("otherParty").focus();
+            return;
+        }
+        const body = new FormData();
+        body.append("on_behalf", behalf ? "true" : "false");
+        body.append("other_party", party);
+        body.append("remember_number", document.getElementById("rememberNumber").checked ? "true" : "false");
+        try {
+            const res = await fetch(`/api/transcripts/${AZ_TRANSCRIPT_ID}/call-party`, { method: "POST", body });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.detail || "Could not save who the call was with.");
+            document.getElementById("callPartyNote").textContent = data.on_behalf
+                ? `The client is emailed that we spoke with ${data.other_party} on their behalf.` +
+                  (data.remembered ? ` Later calls with this number are marked the same way.` : "") +
+                  " Search for the client by name below."
+                : "";
+            showToast(data.on_behalf ? `Marked as a call with ${data.other_party}` : "Marked as a call with the client");
+            if (data.on_behalf && !clientMatchReady) {
+                const query = document.getElementById("azQuery");
+                if (/^[\d\s()+.-]*$/.test(query.value)) query.value = "";
+                query.focus();
+            }
+            azLoadStatus();
+            noteEmailLoad();
+        } catch (e) {
+            showToast(e.message);
         }
     }
 
