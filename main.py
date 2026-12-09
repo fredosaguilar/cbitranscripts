@@ -34,6 +34,7 @@ from schemas import (ClientNoteEmailSend, ClientNoteEmailUpdate, TranscriptCreat
 from send_notification import send_push_notification
 import alerts
 import client_note_email
+import producer_note_email
 import transcription
 from ringcentral_utils import (
     LOCAL_AUDIO_CACHE_DIR,
@@ -50,6 +51,7 @@ from ringcentral_utils import (
 from zoom_agency_utils import (
     create_agency_zoom_customer_note_for_transcript,
     find_agency_zoom_employee_by_email,
+    find_agency_zoom_producer,
     list_agency_zoom_employees,
     list_agency_zoom_employees_with_error,
     create_agency_zoom_task_for_transcript,
@@ -132,6 +134,8 @@ def on_startup():
         "ALTER TABLE transcript_responses ADD COLUMN IF NOT EXISTS agency_zoom_customer_name VARCHAR",
         "ALTER TABLE transcript_responses ADD COLUMN IF NOT EXISTS agency_zoom_due_date VARCHAR",
         "ALTER TABLE transcript_responses ADD COLUMN IF NOT EXISTS agency_zoom_note_posted_at TIMESTAMP",
+        "ALTER TABLE transcript_responses ADD COLUMN IF NOT EXISTS producer_note_emailed_at TIMESTAMP",
+        "ALTER TABLE transcript_responses ADD COLUMN IF NOT EXISTS producer_note_emailed_to VARCHAR",
         "ALTER TABLE transcript_responses ADD COLUMN IF NOT EXISTS extension_number VARCHAR",
         "ALTER TABLE transcript_responses ADD COLUMN IF NOT EXISTS extension_name VARCHAR",
         "ALTER TABLE transcript_responses ADD COLUMN IF NOT EXISTS queue_name VARCHAR",
@@ -293,6 +297,8 @@ ASSIGNMENT_EMAIL_BLOCKLIST = {
 
 # Email the assigned agent when a call lands on their extension
 ASSIGNMENT_EMAILS_ENABLED = _env_flag("ASSIGNMENT_EMAILS_ENABLED")
+# Email the client's producer a summary of the note when a call is approved
+PRODUCER_NOTE_EMAILS_ENABLED = _env_flag("PRODUCER_NOTE_EMAILS_ENABLED")
 # Optional startup seeding: "101:henry@example.com,102:fred@example.com"
 EXTENSION_EMAIL_MAP = os.getenv("EXTENSION_EMAIL_MAP", "")
 
@@ -3151,6 +3157,97 @@ def stream_transcript_audio(id: str, request: Request, db: Session = Depends(get
         _audio_download_name(transcript, cached_audio_path) if download else None)
 
 
+def _producer_for_transcript(transcript) -> Optional[dict]:
+    """The linked client's producer in Agency Zoom, or None if it names nobody."""
+    record_id = _clean_string(transcript.agency_zoom_customer_id)
+    if not record_id:
+        return None
+    return find_agency_zoom_producer(
+        record_id, record_type=transcript.agency_zoom_customer_type,
+        policy_type=_clean_string(transcript.policy_type))
+
+
+def _email_producer(db: Session, transcript) -> tuple[bool, str]:
+    """Send the producer the note summary; say who it went to, or why it did not go."""
+    if not _clean_string(transcript.crm_note):
+        return False, "There is no CRM note on this call to send."
+    producer = _producer_for_transcript(transcript)
+    if not producer:
+        return False, "Agency Zoom names no producer for this client."
+    if not producer.get("email"):
+        return False, f"No email address in Agency Zoom for {producer.get('name') or 'the producer'}."
+
+    _, handled_by = _assigned_agency_zoom_agent(db, transcript)
+    link = f"{FRONTEND_BASE_URL}/user/transcripts/{transcript.id}" if FRONTEND_BASE_URL else None
+    subject, body = producer_note_email.compose(
+        transcript, producer,
+        client_name=_clean_string(transcript.agency_zoom_customer_name) or _clean_string(transcript.client_name),
+        handled_by=handled_by or _clean_string(transcript.extension_name),
+        link=link)
+    sent, message = alerts.send_email_result(subject=subject, body_text=body, to_addresses=[producer["email"]])
+    if not sent:
+        return False, message
+    transcript.producer_note_emailed_at = datetime.utcnow()
+    transcript.producer_note_emailed_to = f"{producer.get('name') or ''} <{producer['email']}>".strip()
+    db.commit()
+    return True, f"Emailed the note to {producer.get('name') or producer['email']}."
+
+
+def _email_producer_in_background(transcript_id) -> None:
+    db = SessionLocal()
+    try:
+        transcript = db.query(models.TranscriptResponse).filter(models.TranscriptResponse.id == transcript_id).first()
+        if transcript is None or transcript.producer_note_emailed_at is not None:
+            return
+        sent, message = _email_producer(db, transcript)
+        logger.info("Producer note email for %s: %s", transcript_id, message)
+    except Exception:
+        logger.exception("Could not email the producer for transcript %s", transcript_id)
+    finally:
+        db.close()
+
+
+@app.get("/api/transcripts/{id}/producer")
+# Who the client's producer is, and whether they have been emailed the note.
+def get_transcript_producer(id: str, request: Request, db: Session = Depends(get_db)):
+    if not get_logged_in_admin(request, db):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    transcript = _load_transcript_or_404(db, id)
+    producer, error = None, None
+    try:
+        producer = _producer_for_transcript(transcript)
+    except Exception:
+        logger.exception("Producer lookup failed for transcript %s", id)
+        error = "Agency Zoom could not be reached."
+    return JSONResponse(content={
+        "producer": {key: producer.get(key) for key in ("name", "email", "policy", "source")} if producer else None,
+        "linked": bool(_clean_string(transcript.agency_zoom_customer_id)),
+        "emailed_at": transcript.producer_note_emailed_at.isoformat() if transcript.producer_note_emailed_at else None,
+        "emailed_to": transcript.producer_note_emailed_to,
+        "error": error,
+    })
+
+
+@app.post("/api/transcripts/{id}/producer/email")
+# Email the producer the note now: for calls approved before this existed, or a retry.
+def email_transcript_producer(id: str, request: Request, db: Session = Depends(get_db)):
+    if not get_logged_in_admin(request, db):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    transcript = _load_transcript_or_404(db, id)
+    try:
+        sent, message = _email_producer(db, transcript)
+    except Exception:
+        logger.exception("Producer email failed for transcript %s", id)
+        sent, message = False, "Agency Zoom could not be reached."
+    if not sent:
+        raise HTTPException(status_code=400, detail=message.removeprefix("__blocked__"))
+    return JSONResponse(content={
+        "status": "sent", "message": message,
+        "emailed_at": transcript.producer_note_emailed_at.isoformat(),
+        "emailed_to": transcript.producer_note_emailed_to,
+    })
+
+
 @app.post("/user/transcripts/{id}/update")
 # Update transcript status and trigger Agency Zoom actions on approval.
 def update_status(
@@ -3219,6 +3316,14 @@ def update_status(
 
     transcript.status = status
     db.commit()
+
+    # The producer hears about their client's call whether or not the client is
+    # emailed. In the background, because it waits on Agency Zoom and a summary,
+    # and the agent approving the call should not.
+    if (PRODUCER_NOTE_EMAILS_ENABLED and status == models.TranscriptStatus.approved.value
+            and previous_status != status and transcript.producer_note_emailed_at is None):
+        threading.Thread(target=_email_producer_in_background, args=(transcript.id,),
+                         name="producer-note-email", daemon=True).start()
 
     # Email is optional and sends only when explicitly selected on approval.
     if send_email and status == models.TranscriptStatus.approved.value and previous_status != status:

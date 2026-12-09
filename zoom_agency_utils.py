@@ -1002,6 +1002,138 @@ def resolve_transcript_agency_zoom_match(transcript: Any, jwt_token: Optional[st
     return None
 
 
+# The producer of record, as Agency Zoom holds it. A policy names its producer
+# as agentId/agentName; a customer names one as agentId with agentFirstname and
+# agentLastname; a lead names whoever it is assigned to.
+_POLICY_LIST_KEYS = ("policies", "amsPolicies", "data", "results", "items")
+_ACTIVE_POLICY_STATUSES = {1, 2, 3}  # active, pending, upcoming
+
+
+def _policy_records(payload: Any) -> list[dict[str, Any]]:
+    if isinstance(payload, list):
+        return [record for record in payload if isinstance(record, dict)]
+    if isinstance(payload, dict):
+        for key in _POLICY_LIST_KEYS:
+            if isinstance(payload.get(key), list):
+                return [record for record in payload[key] if isinstance(record, dict)]
+    return []
+
+
+def _get_json(url: str, token: str, action: str) -> Any:
+    response = requests.get(url, headers={"Authorization": f"Bearer {token}"}, timeout=REQUEST_TIMEOUT)
+    _raise_for_agency_zoom(response, action)
+    return _parse_response(response)
+
+
+def _policy_matches_call(policy: dict[str, Any], policy_type: Optional[str]) -> bool:
+    """Whether a policy is the line of business the call was about."""
+    wanted = {word for word in re.findall(r"[a-z]+", (policy_type or "").lower()) if len(word) > 2}
+    if not wanted:
+        return False
+    name = " ".join(str(policy.get(key) or "") for key in ("policyTypeName", "productLine", "lineOfBusiness"))
+    return bool(wanted & set(re.findall(r"[a-z]+", name.lower())))
+
+
+def _choose_policy_producer(policies: list[dict[str, Any]], policy_type: Optional[str]) -> Optional[dict[str, Any]]:
+    """The producer on the policy this call concerns, else on most of the client's active policies."""
+    with_producer = [p for p in policies if _clean_int(p.get("agentId")) or _clean_string(p.get("agentName"))]
+    if not with_producer:
+        return None
+    active = [p for p in with_producer if _clean_int(p.get("status")) in _ACTIVE_POLICY_STATUSES]
+    pool = active or with_producer
+    matching = [p for p in pool if _policy_matches_call(p, policy_type)]
+    pool = matching or pool
+
+    counts: Dict[str, int] = {}
+    for policy in pool:
+        key = str(_clean_int(policy.get("agentId")) or _clean_string(policy.get("agentName")))
+        counts[key] = counts.get(key, 0) + 1
+    best = max(counts, key=lambda key: counts[key])
+    chosen = next(p for p in pool if str(_clean_int(p.get("agentId")) or _clean_string(p.get("agentName"))) == best)
+    label = " ".join(part for part in (
+        _clean_string(chosen.get("policyTypeName")), _clean_string(chosen.get("policyNumber"))) if part)
+    return {
+        "agent_id": _clean_int(chosen.get("agentId")),
+        "name": _clean_string(chosen.get("agentName")),
+        "policy": label or None,
+        "source": "policy",
+    }
+
+
+def _record_producer(record: dict[str, Any], record_type: str) -> Optional[dict[str, Any]]:
+    """The producer named on a customer or lead record itself."""
+    keys = ("agentId", "producerId", "assignTo", "assignedTo") if record_type == "lead" else ("agentId", "producerId")
+    agent_id = next((_clean_int(record.get(key)) for key in keys if _clean_int(record.get(key))), None)
+    first = _clean_string(record.get("agentFirstname") or record.get("producerFirstName"))
+    last = _clean_string(record.get("agentLastname") or record.get("producerLastName"))
+    name = " ".join(part for part in (first, last) if part) or _clean_string(
+        record.get("agentName") or record.get("producerName"))
+    if not agent_id and not name:
+        return None
+    return {"agent_id": agent_id, "name": name, "policy": None, "source": record_type}
+
+
+def find_agency_zoom_producer(
+    record_id: Any,
+    record_type: Optional[str] = None,
+    policy_type: Optional[str] = None,
+    jwt_token: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Who the client's producer is, with the email to reach them at.
+
+    The policy is asked first, because that is where the producer of record
+    lives and the HawkSoft-synced policies carry it; the customer record is the
+    fallback. Returns None when Agency Zoom names nobody, rather than guessing.
+    """
+    record_id = _clean_string(record_id)
+    if not record_id:
+        return None
+    is_lead = (_clean_string(record_type) or "customer").lower() == "lead"
+    token = jwt_token or zomm_agency_login()
+
+    producer = None
+    if not is_lead:
+        for suffix in ("ams-policies", "policies"):
+            try:
+                policies = _policy_records(_get_json(
+                    f"{AGENCY_ZOOM_CUSTOMERS_URL}/{record_id}/{suffix}", token,
+                    f"list the policies of customer {record_id}"))
+            except Exception as exc:
+                logger.warning("Could not read %s for customer %s: %s", suffix, record_id, exc)
+                continue
+            producer = _choose_policy_producer(policies, policy_type)
+            if producer:
+                break
+
+    if producer is None:
+        base = AGENCY_ZOOM_LEADS_URL if is_lead else AGENCY_ZOOM_CUSTOMERS_URL
+        try:
+            record = _get_json(f"{base}/{record_id}", token, f"read {'lead' if is_lead else 'customer'} {record_id}")
+            records = _extract_candidate_records(record) or ([record] if isinstance(record, dict) else [])
+            producer = _record_producer(records[0], "lead" if is_lead else "customer") if records else None
+        except Exception as exc:
+            logger.warning("Could not read the producer on %s %s: %s", record_type, record_id, exc)
+
+    if producer is None:
+        return None
+
+    # The email comes from the employee list, matched by id, else by name
+    employee = None
+    employees = list_agency_zoom_employees(jwt_token=token)
+    if producer.get("agent_id"):
+        employee = next((e for e in employees if _clean_int(e.get("id")) == producer["agent_id"]), None)
+    if employee is None and producer.get("name"):
+        wanted = _normalize_employee_name(producer["name"])
+        employee = next((e for e in employees if _normalize_employee_name(e.get("name")) == wanted), None)
+    if employee:
+        producer["name"] = employee.get("name") or producer.get("name")
+        producer["email"] = _clean_string(employee.get("email"))
+        producer["employee_id"] = employee.get("id")
+    else:
+        producer.setdefault("email", None)
+    return producer
+
+
 # Create an Agency Zoom customer note using the transcript CRM note.
 def create_agency_zoom_customer_note_for_transcript(
     transcript: Any,

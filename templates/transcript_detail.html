@@ -67,8 +67,11 @@
                     <div><dt>Policy</dt><dd>{{ transcript.policy_type or "-" }}</dd></div>
                     <div><dt>Direction</dt><dd>{{ transcript.direction or "-" }}</dd></div>
                     {% set assigned_agent = (agents | default([]) | selectattr("id", "equalto", transcript.assigned_to) | first) if transcript.assigned_to else none %}
+                    <div><dt>Producer</dt><dd id="contextProducer">Checking…</dd></div>
                     <div><dt>Assigned to</dt><dd id="contextAssignedTo">{{ assigned_agent.name if assigned_agent else (transcript.assigned_to or "Unassigned") }}</dd></div>
                 </dl>
+                {# The producer is emailed a summary of the note on approval #}
+                <div id="producerStatus" class="producer-status"></div>
                 {% if transcript.file_link or transcript.recordingID %}
                 {# metadata, not none: without the duration the browser has nothing to
                    scrub against, so the bar sits dead until the call has been played
@@ -440,6 +443,7 @@
             showToast((data.linked ? `Linked to ${data.customer_name || "Agency Zoom"}` : "Agency Zoom link cleared") + extra);
             document.getElementById("azResults").innerHTML = "";
             await azLoadStatus();
+            loadProducer();
 
             // The note now names the linked customer, so show that rather than
             // leaving the previous name on screen until someone reloads.
@@ -1038,6 +1042,60 @@
     }
 
     noteEmailLoad();
+
+    // The client's producer in Agency Zoom, who is emailed the note on approval
+    const CALL_APPROVED = {{ 'true' if transcript.status.value == 'approved' else 'false' }};
+
+    async function loadProducer() {
+        const cell = document.getElementById("contextProducer");
+        const status = document.getElementById("producerStatus");
+        cell.textContent = "Checking…";
+        status.textContent = "";
+        let data;
+        try {
+            const response = await fetch(`/api/transcripts/{{ transcript.id }}/producer`);
+            if (!response.ok) throw new Error();
+            data = await response.json();
+        } catch (error) {
+            cell.textContent = "-";
+            return;
+        }
+        const producer = data.producer;
+        cell.textContent = producer ? producer.name || "Unnamed producer" : (data.linked ? "None in Agency Zoom" : "Link the client first");
+        if (producer && producer.policy) cell.title = `Producer on ${producer.policy}`;
+
+        if (data.emailed_at) {
+            status.textContent = `Note emailed to ${data.emailed_to || "the producer"} on ${new Date(data.emailed_at + "Z").toLocaleString()}.`;
+        } else if (producer && !producer.email) {
+            status.textContent = `No email for ${producer.name || "this producer"} in Agency Zoom, so they will not be emailed.`;
+        } else if (producer && CALL_APPROVED) {
+            status.innerHTML = "";
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "btn-secondary";
+            button.textContent = `Email the note to ${producer.name || "the producer"}`;
+            button.onclick = () => emailProducer(button);
+            status.append(button);
+        } else if (producer) {
+            status.textContent = `${producer.name || "The producer"} is emailed a summary of the note when this call is approved.`;
+        }
+    }
+
+    async function emailProducer(button) {
+        button.disabled = true;
+        button.textContent = "Sending…";
+        try {
+            const response = await fetch(`/api/transcripts/{{ transcript.id }}/producer/email`, { method: "POST" });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.detail || "The email could not be sent.");
+            showToast(data.message);
+        } catch (error) {
+            showToast(error.message);
+        }
+        loadProducer();
+    }
+
+    loadProducer();
 
     let assignedAgentValue = "{{ transcript.assigned_to or '' }}";
 

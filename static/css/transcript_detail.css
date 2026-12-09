@@ -557,6 +557,11 @@ button {
     justify-content: space-between;
 }
 
+/* Whether the producer has been sent the note */
+.producer-status { color: #66746f; font-size: 0.8rem; line-height: 1.45; margin: 4px 0 10px; }
+.producer-status:empty { display: none; }
+.producer-status button { font-size: 0.8rem; padding: 6px 12px; }
+
 /* Who the call belongs to, under the client match */
 .assign-card { margin-top: 16px; }
 .assign-card .field-label { margin-top: 0; }
