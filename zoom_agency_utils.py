@@ -381,12 +381,12 @@ def _record_tags(record: dict[str, Any]) -> list[str]:
 def _candidate_summary(record: dict[str, Any], record_type: str) -> dict[str, Any]:
     first = _clean_string(record.get("firstName") or record.get("firstname"))
     last = _clean_string(record.get("lastName") or record.get("lastname"))
-    name = (
-        _clean_string(record.get("name"))
-        or " ".join(part for part in [first, last] if part)
-        or _clean_string(record.get("businessName"))
-        or _clean_string(record.get("companyName"))
-    )
+    person = " ".join(part for part in [first, last] if part) or None
+    # A business is known by its business name; the first and last name on
+    # its record are the contact person, which is not what anyone searches for
+    business = _clean_string(record.get("businessName") or record.get("companyName"))
+    name = _clean_string(record.get("name")) or business or person
+    contact = person if person and person != name else None
     # Leads often keep the mobile in secondaryPhone, and a call from that number
     # has to match the lead just as well as the primary one does.
     phones: list[str] = []
@@ -404,6 +404,7 @@ def _candidate_summary(record: dict[str, Any], record_type: str) -> dict[str, An
         "id": record_id,
         "type": record_type,
         "name": name,
+        "contact": contact,
         "phone": phone,
         "phones": phones,
         "email": _clean_string(record.get("email")),
@@ -455,6 +456,9 @@ def _fetch_all_pages(url: str, record_type: str, jwt_token: str) -> list[dict[st
                 added += 1
         if not added:
             break
+    else:
+        logger.warning("Stopped listing %ss after %s pages; raise AGENCY_ZOOM_MAX_PAGES if some are missing",
+                       record_type, DIRECTORY_MAX_PAGES)
 
     return list(found.values())
 
@@ -494,7 +498,7 @@ def _matches(record: dict[str, Any], query: str) -> bool:
         return any(_last_ten_digits(value) == digits for value in _record_phones(record))
     needle = query.strip().lower()
     haystack = " ".join(
-        str(record.get(field) or "") for field in ("name", "email", "phone")
+        str(record.get(field) or "") for field in ("name", "contact", "email", "phone")
     ).lower()
     # every word must appear, so "maria garcia" does not match every Maria
     return all(word in haystack for word in needle.split())
@@ -526,7 +530,29 @@ def search_agency_zoom_customers(query: Any, jwt_token: Optional[str] = None) ->
                 continue
 
     directory = _load_directory(token)
-    return [record for record in directory["customers"] if _matches(record, cleaned)]
+    found = [record for record in directory["customers"] if _matches(record, cleaned)]
+    if found:
+        return found
+
+    # Not in the directory as loaded (it may be capped, or the customer newer
+    # than the cache): ask Agency Zoom by name, keeping only real matches
+    for field in ("fullName", "businessName"):
+        try:
+            response = requests.post(
+                AGENCY_ZOOM_CUSTOMERS_URL, json={field: cleaned, "page": 0, "pageSize": DIRECTORY_PAGE_SIZE},
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                timeout=REQUEST_TIMEOUT)
+            _raise_for_agency_zoom(response, "search customers by name")
+            found = [summary for summary in
+                     (_candidate_summary(record, "customer")
+                      for record in _extract_candidate_records(_parse_response(response)))
+                     if summary["id"] and _matches(summary, cleaned)]
+        except Exception as exc:
+            logger.warning("Agency Zoom %s search failed: %s", field, exc)
+            continue
+        if found:
+            return found
+    return []
 
 
 # Leads are filtered from the same cached directory, with the same authoritative
@@ -1016,6 +1042,9 @@ def _policy_records(payload: Any) -> list[dict[str, Any]]:
         for key in _POLICY_LIST_KEYS:
             if isinstance(payload.get(key), list):
                 return [record for record in payload[key] if isinstance(record, dict)]
+        # A customer with one policy can come back as that policy on its own
+        if any(key in payload for key in ("policyTypeName", "policyNumber", "agentId", "carrierId")):
+            return [payload]
     return []
 
 
@@ -1046,10 +1075,12 @@ def _choose_policy_producer(policies: list[dict[str, Any]], policy_type: Optiona
     if not with_producer:
         return None
     # A call linked to one policy goes to that policy's producer
-    linked = [p for p in with_producer if _same_policy_number(p.get("policyNumber"), policy_number)]
+    linked = [p for p in with_producer
+              if _same_policy_number(p.get("policyNumber"), policy_number)
+              or (policy_number and policy_number == f"#{_clean_int(p.get('id'))}")]
     if linked:
         with_producer = linked
-    active = [p for p in with_producer if _clean_int(p.get("status")) in _ACTIVE_POLICY_STATUSES]
+    active = [p for p in with_producer if _policy_is_active(p)]
     pool = active or with_producer
     matching = [p for p in pool if _policy_matches_call(p, policy_type)]
     pool = matching or pool
@@ -1104,14 +1135,12 @@ def find_agency_zoom_producer(
 
     producer = None
     if not is_lead:
-        for suffix in ("ams-policies", "policies"):
-            try:
-                policies = _policy_records(_get_json(
-                    f"{AGENCY_ZOOM_CUSTOMERS_URL}/{record_id}/{suffix}", token,
-                    f"list the policies of customer {record_id}"))
-            except Exception as exc:
-                logger.warning("Could not read %s for customer %s: %s", suffix, record_id, exc)
-                continue
+        records = _read_customer_policies(record_id, token)
+        # HawkSoft's policies are the record of truth; written ones fill in
+        # when HawkSoft names nobody, or when the call is linked to one of them
+        ams = [r for r in records if not r["_written"]]
+        written = [r for r in records if r["_written"]]
+        for policies in ((records,) if policy_number else (ams, written)):
             producer = _choose_policy_producer(policies, policy_type, policy_number)
             if producer:
                 break
@@ -1145,93 +1174,162 @@ def find_agency_zoom_producer(
     return producer
 
 
-_POLICY_STATUS_NAMES = {0: "Inactive", 1: "Active", 2: "Pending", 3: "Upcoming",
-                        11: "Voided", 12: "Expired", 100: "Unknown"}
+# HawkSoft-synced (AMS) and Agency Zoom-written policies number their
+# statuses differently: 12 is "Expired" on one and "Active-Reinstated" on the other.
+_AMS_STATUS_NAMES = {0: "Inactive", 1: "Active", 2: "Pending", 3: "Upcoming",
+                     11: "Voided", 12: "Expired", 100: "Unknown"}
+_WRITTEN_STATUS_NAMES = {0: "Cancelled", 1: "Active", 3: "Upcoming", 4: "Renewed", 10: "Active",
+                         11: "Active", 12: "Active", 13: "Active"}
+_WRITTEN_ACTIVE_STATUSES = {1, 3, 4, 10, 11, 12, 13}
 
 
-def list_agency_zoom_policies(customer_id: Any, jwt_token: Optional[str] = None) -> list[dict[str, Any]]:
-    """A customer's policies, HawkSoft-synced and written, one entry per policy number."""
-    token = jwt_token or zomm_agency_login()
-    found: list[dict[str, Any]] = []
+def _policy_is_active(record: dict[str, Any]) -> bool:
+    status = _clean_int(record.get("status"))
+    if status is None:
+        return True
+    if record.get("_written"):
+        return status in _WRITTEN_ACTIVE_STATUSES or status not in _WRITTEN_STATUS_NAMES
+    return status in _ACTIVE_POLICY_STATUSES
+
+
+def policy_key(policy: dict[str, Any]) -> Optional[str]:
+    """What identifies a policy when linking: its number, or "#<id>" for one not yet numbered."""
+    number = _clean_string(policy.get("number") or policy.get("policyNumber"))
+    if number:
+        return number
+    policy_id = _clean_int(policy.get("policy_id") or policy.get("id"))
+    return f"#{policy_id}" if policy_id else None
+
+
+_carrier_cache: Dict[str, Any] = {"names": None, "fetched_at": None}
+
+
+def _carrier_names(token: str) -> dict[int, str]:
+    """Agency Zoom's carrier list by id; policies carry only the id."""
+    now = datetime.now(timezone.utc)
+    fetched_at = _carrier_cache.get("fetched_at")
+    if _carrier_cache.get("names") is not None and fetched_at and (now - fetched_at).total_seconds() < 3600:
+        return _carrier_cache["names"]
+    names: dict[int, str] = {}
+    try:
+        payload = _get_json(f"{AGENCY_ZOOM_BASE_URL}/v1/api/carriers", token, "list carriers")
+        records = payload if isinstance(payload, list) else _policy_records(payload) or _extract_candidate_records(payload)
+        for record in records:
+            if isinstance(record, dict) and _clean_int(record.get("id")) and _clean_string(record.get("name")):
+                names[_clean_int(record["id"])] = _clean_string(record["name"])
+    except Exception as exc:
+        logger.warning("Could not list Agency Zoom carriers: %s", exc)
+    _carrier_cache.update({"names": names, "fetched_at": now})
+    return names
+
+
+def _read_customer_policies(customer_id: Any, token: str) -> list[dict[str, Any]]:
+    """Raw policy records, AMS-synced then written, each marked with where it came from."""
+    records: list[dict[str, Any]] = []
     for suffix in ("ams-policies", "policies"):
         try:
-            records = _policy_records(_get_json(
+            found = _policy_records(_get_json(
                 f"{AGENCY_ZOOM_CUSTOMERS_URL}/{customer_id}/{suffix}", token,
                 f"list the policies of customer {customer_id}"))
         except Exception as exc:
             logger.warning("Could not read %s for customer %s: %s", suffix, customer_id, exc)
             continue
-        for record in records:
-            number = _clean_string(record.get("policyNumber"))
-            if number and any(_same_policy_number(number, kept["number"]) for kept in found):
-                continue
-            status = _clean_int(record.get("status"))
-            found.append({
-                "number": number,
-                "type": _clean_string(record.get("policyTypeName")),
-                "carrier": _clean_string(record.get("carrierName") or record.get("carrier")),
-                "status": _POLICY_STATUS_NAMES.get(status) if status is not None else None,
-                "active": status in _ACTIVE_POLICY_STATUSES if status is not None else True,
-                "producer_id": _clean_int(record.get("agentId")),
-                "producer": _clean_string(record.get("agentName")),
-                "effective": _clean_string(record.get("effectiveDate")),
-                "expires": _clean_string(record.get("expiryDate")),
-            })
+        for record in found:
+            records.append({**record, "_written": suffix == "policies"})
+    return records
+
+
+def list_agency_zoom_policies(customer_id: Any, jwt_token: Optional[str] = None) -> list[dict[str, Any]]:
+    """A customer's policies, HawkSoft-synced and written, one entry per policy."""
+    token = jwt_token or zomm_agency_login()
+    carriers: Optional[dict[int, str]] = None
+    found: list[dict[str, Any]] = []
+    for record in _read_customer_policies(customer_id, token):
+        number = _clean_string(record.get("policyNumber"))
+        if number and any(_same_policy_number(number, kept["number"]) for kept in found):
+            continue
+        status = _clean_int(record.get("status"))
+        names = _WRITTEN_STATUS_NAMES if record.get("_written") else _AMS_STATUS_NAMES
+        carrier = _clean_string(record.get("carrierName") or record.get("carrier"))
+        if not carrier and _clean_int(record.get("carrierId")):
+            if carriers is None:
+                carriers = _carrier_names(token)
+            carrier = carriers.get(_clean_int(record.get("carrierId")))
+        policy = {
+            "policy_id": _clean_int(record.get("id")),
+            "number": number,
+            "type": _clean_string(record.get("policyTypeName")),
+            "carrier": carrier,
+            "status": names.get(status) if status is not None else None,
+            "active": _policy_is_active(record),
+            "producer_id": _clean_int(record.get("agentId")),
+            "producer": _clean_string(record.get("agentName")),
+            "premium": record.get("premium"),
+            "effective": _clean_string(record.get("effectiveDate")),
+            "expires": _clean_string(record.get("expiryDate")),
+        }
+        policy["key"] = policy_key(policy)
+        found.append(policy)
+    found.sort(key=lambda p: (not p["active"], p["type"] or ""))
     return found
 
 
 POLICY_SEARCH_MAX_CUSTOMERS = int(os.getenv("AGENCY_ZOOM_POLICY_SEARCH_MAX_CUSTOMERS", "8"))
 
 
-def search_agency_zoom_policies(query: Any, jwt_token: Optional[str] = None) -> list[dict[str, Any]]:
-    """Policies of the customers whose name matches, or that carry a matching policy number.
+def attach_agency_zoom_policies(records: list[dict[str, Any]], jwt_token: Optional[str] = None,
+                                limit: int = POLICY_SEARCH_MAX_CUSTOMERS) -> None:
+    """Give each of the first few customers in a search result its policies, read in parallel."""
+    customers = [r for r in records if r.get("type") == "customer" and r.get("id")][:limit]
+    if not customers:
+        return
+    token = jwt_token or zomm_agency_login()
+    try:
+        employees = {_clean_int(e.get("id")): e.get("name") for e in list_agency_zoom_employees(jwt_token=token)}
+    except Exception:
+        employees = {}
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(8, len(customers))) as pool:
+        listed = list(pool.map(lambda c: list_agency_zoom_policies(c["id"], jwt_token=token), customers))
+    for customer, policies in zip(customers, listed):
+        for policy in policies:
+            policy["producer"] = policy["producer"] or employees.get(policy["producer_id"])
+        customer["policies"] = policies
 
-    Agency Zoom has no policy search of its own, so customers are found first --
-    by name from the directory, and by policy number through the customer
-    search's policyNumber filter -- and their policies listed. Only policies
-    that really carry the number are kept, in case the filter is ignored.
+
+def find_agency_zoom_customers_by_policy_number(query: Any, jwt_token: Optional[str] = None) -> list[dict[str, Any]]:
+    """Customers holding a policy whose number contains the query.
+
+    Uses the customer search's policyNumber filter, then keeps only customers
+    that really carry the number, in case the filter is ignored.
     """
     text = _clean_string(query)
-    if not text:
+    if not text or not re.search(r"\d", text):
         return []
     token = jwt_token or zomm_agency_login()
-
-    customers = search_agency_zoom_customers(text, jwt_token=token)[:POLICY_SEARCH_MAX_CUSTOMERS]
-    by_number = False
-    if not customers and re.search(r"\d", text):
-        by_number = True
-        try:
-            response = requests.post(
-                AGENCY_ZOOM_CUSTOMERS_URL,
-                json={"policyNumber": text, "page": 0, "pageSize": POLICY_SEARCH_MAX_CUSTOMERS},
-                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-                timeout=REQUEST_TIMEOUT,
-            )
-            _raise_for_agency_zoom(response, "search customers by policy number")
-            customers = [_candidate_summary(record, "customer")
-                         for record in _extract_candidate_records(_parse_response(response))]
-        except Exception as exc:
-            logger.warning("Agency Zoom policy number search failed: %s", exc)
-            customers = []
-
-    employees = {_clean_int(e.get("id")): e.get("name") for e in list_agency_zoom_employees(jwt_token=token)}
+    try:
+        response = requests.post(
+            AGENCY_ZOOM_CUSTOMERS_URL,
+            json={"policyNumber": text, "page": 0, "pageSize": POLICY_SEARCH_MAX_CUSTOMERS},
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            timeout=REQUEST_TIMEOUT,
+        )
+        _raise_for_agency_zoom(response, "search customers by policy number")
+        customers = [_candidate_summary(record, "customer")
+                     for record in _extract_candidate_records(_parse_response(response))]
+    except Exception as exc:
+        logger.warning("Agency Zoom policy number search failed: %s", exc)
+        return []
+    customers = [c for c in customers if c.get("id")][:POLICY_SEARCH_MAX_CUSTOMERS]
+    attach_agency_zoom_policies(customers, jwt_token=token)
     wanted = re.sub(r"[^a-z0-9]", "", text.lower())
-    results: list[dict[str, Any]] = []
+    kept = []
     for customer in customers:
-        if not customer.get("id"):
-            continue
-        for policy in list_agency_zoom_policies(customer["id"], jwt_token=token):
-            if by_number and wanted not in re.sub(r"[^a-z0-9]", "", (policy["number"] or "").lower()):
-                continue
-            results.append({
-                **policy,
-                "producer": policy["producer"] or employees.get(policy["producer_id"]),
-                "customer_id": customer["id"],
-                "customer_name": customer.get("name"),
-                "phone": customer.get("phone"),
-            })
-    results.sort(key=lambda r: (not r["active"], (r["customer_name"] or "").lower(), r["type"] or ""))
-    return results
+        customer["policies"] = [p for p in customer.get("policies", [])
+                                if wanted in re.sub(r"[^a-z0-9]", "", (p["number"] or "").lower())]
+        if customer["policies"]:
+            kept.append(customer)
+    return kept
 
 
 # Create an Agency Zoom customer note using the transcript CRM note.

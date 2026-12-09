@@ -58,7 +58,8 @@ from zoom_agency_utils import (
     normalize_follow_up_task,
     resolve_transcript_agency_zoom_match,
     search_agency_zoom_customers,
-    search_agency_zoom_policies,
+    attach_agency_zoom_policies,
+    find_agency_zoom_customers_by_policy_number,
     search_agency_zoom_leads,
 )
 
@@ -1865,24 +1866,6 @@ def agency_zoom_search(id: str, request: Request, db: Session = Depends(get_db))
         raise HTTPException(status_code=404, detail="Transcript not found")
 
     explicit_query = _clean_string(request.query_params.get("q"))
-    if request.query_params.get("mode") == "policy":
-        # By policy: the customer's name (or a policy number) finds their
-        # policies, each with the producer on it
-        query = explicit_query or _clean_string(transcript.client_name) or _clean_string(transcript.from_name)
-        if not query:
-            return JSONResponse(content={"mode": "policy", "query": None, "query_label": None, "results": []})
-        try:
-            policies = search_agency_zoom_policies(query)
-        except Exception as exc:
-            logger.exception("Agency Zoom policy search failed for transcript %s", id)
-            raise HTTPException(status_code=502, detail=f"Agency Zoom search failed: {exc}") from exc
-        return JSONResponse(content={
-            "mode": "policy",
-            "query": query,
-            "query_label": "your search" if explicit_query else "client name",
-            "results": policies,
-        })
-
     if explicit_query:
         attempts = [(explicit_query, "your search")]
     else:
@@ -1916,6 +1899,9 @@ def agency_zoom_search(id: str, request: Request, db: Session = Depends(get_db))
             key = f"{result.get('type')}:{result.get('id')}"
             if result.get("id") and key not in seen:
                 seen.add(key)
+                # A copy: these come from the cached directory, and the
+                # policies added below must not stick to the cache
+                result = dict(result)
                 # Flag records whose phone matches this call exactly
                 result["exact_phone"] = bool(
                     call_digits and _last_ten_digits(result.get("phone")) == call_digits
@@ -1926,6 +1912,12 @@ def agency_zoom_search(id: str, request: Request, db: Session = Depends(get_db))
             used_query, used_label = value, label
             break
 
+    # Nothing by phone, name or email: it may be a policy number
+    if not unique_results and explicit_query:
+        unique_results = find_agency_zoom_customers_by_policy_number(explicit_query)
+        if unique_results:
+            used_query, used_label = explicit_query, "policy number"
+
     # Exact phone matches first, then customers before leads, then by name
     unique_results.sort(
         key=lambda record: (
@@ -1934,6 +1926,13 @@ def agency_zoom_search(id: str, request: Request, db: Session = Depends(get_db))
             (record.get("name") or "").lower(),
         )
     )
+
+    # Each customer shown with its policies and their producers, so the client
+    # and the policy the call is about are picked together
+    try:
+        attach_agency_zoom_policies([r for r in unique_results if "policies" not in r])
+    except Exception:
+        logger.exception("Could not list policies for the Agency Zoom search on transcript %s", id)
 
     return JSONResponse(content={
         "query": used_query,
