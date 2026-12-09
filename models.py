@@ -238,6 +238,7 @@ class TranscriptResponse(Base):
     agency_zoom_task_ids = Column(Text, nullable=True)
     agency_zoom_customer_id = Column(String, nullable=True)
     agency_zoom_customer_type = Column(String, nullable=True)
+    agency_zoom_policy_number = Column(String, nullable=True)
     agency_zoom_customer_name = Column(String, nullable=True)
     agency_zoom_due_date = Column(String, nullable=True)
     # Per follow-up task: its own due date, and the Agency Zoom task id once it

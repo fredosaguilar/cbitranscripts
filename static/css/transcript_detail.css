@@ -520,6 +520,34 @@ button {
 
 .search-row input { flex: 1 1 280px; }
 
+.search-mode {
+    display: flex;
+    gap: 16px;
+    margin-bottom: 8px;
+    font-size: 0.85rem;
+}
+.search-mode label { align-items: center; cursor: pointer; display: inline-flex; gap: 5px; }
+
+.az-policy-row {
+    align-items: center;
+    border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+    display: flex;
+    gap: 10px;
+    padding: 7px 0;
+}
+.az-policy-row.inactive { opacity: 0.6; }
+.az-policy-row .policy-status {
+    background: #edf7f2;
+    border-radius: 999px;
+    color: #207554;
+    font-size: 0.7rem;
+    font-weight: 600;
+    margin-left: 6px;
+    padding: 1px 7px;
+}
+.az-policy-row.inactive .policy-status { background: #f1f1f1; color: #66746f; }
+.az-policy-row .policy-producer { color: #123f42; font-weight: 600; }
+
 .match-status {
     border-radius: 12px;
     display: flex;
