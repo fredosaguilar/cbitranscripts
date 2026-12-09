@@ -1167,7 +1167,6 @@ def resolve_agency_zoom_assignee_id(transcript: Any, jwt_token: Optional[str] = 
 
 
 # resolve_agency_zoom_assignee_id
-# assig_id= resolve_agency_zoom_assignee_id(transcript=type("Transcript", (object,), {"owner_id": "John Doe", "to_name": "Jane Smith", "from_name": "Bob Johnson"})(), jwt_token="eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJodHRwczovL2FwaS5hZ2VuY3l6b29tLmNvbSIsImF1ZCI6Imh0dHBzOi8vYXBpLmFnZW5jeXpvb20uY29tIiwiaWF0IjoxNzc2MjMyOTg1LCJuYmYiOjE3NzYyMzI5ODUsImV4cCI6MTc3NjMxOTM4NSwianRpIjp7ImVtYWlsIjoic29sdXRpb25zLnByb3ZpZGVyLmRldkBnbWFpbC5jb20iLCJmaXJzdG5hbWUiOiJTaGVraGFyIiwibGFzdG5hbWUiOiJTaW5naCIsInJvbGVzIjpbIlJPTEVfQUdFTkNZX09XTkVSIiwiUk9MRV9DU1IiXSwiaXNQZXJzb25hdGUiOmZhbHNlLCJwZXJzb25hdGluZ1VzZXIiOm51bGwsImFnZW5jeSI6Ik1UUTFNalU9IiwidSI6Ik1UZzBNVEl4IiwiaXNBbGxzdGF0ZSI6ZmFsc2UsImFnZW50IjoiTVRjeE56QXcifX0.6N5w8okz6qsv249G2dYRlxClO3HuuMbIqaSA4wdpng8")
 
 
 
