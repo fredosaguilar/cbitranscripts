@@ -95,3 +95,17 @@ def lookup(payload: PolicyRequest, response: Response, x_cbi_carrier_connect_key
     if selected is None:
         raise HTTPException(404, "Selected policy is not eligible")
     return {"ok": True, "policyNumber": selected["number"]}
+
+
+# Isolated web preview; old API and production database remain unchanged.
+from carrier_connect_portal import register_staging_preview
+
+def web_search(query):
+    from zoom_agency_utils import search_agency_zoom_customers
+    return search_agency_zoom_customers(query)
+
+def web_policies(customer_id):
+    from zoom_agency_utils import list_agency_zoom_policies
+    return list_agency_zoom_policies(customer_id)
+
+register_staging_preview(app, web_search, web_policies)
