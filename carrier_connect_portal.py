@@ -110,7 +110,7 @@ def register_portal(app, templates, get_db, get_logged_in_transcript_admin, sear
         if not get_logged_in_transcript_admin(request,db):
             return RedirectResponse("/",status_code=303)
         scope,_=_policy_scope()
-        response=templates.TemplateResponse("carrier_connect.html",{"request":request,"scope":scope,"staging":False})
+        response=templates.TemplateResponse(request,"carrier_connect.html",{"request":request,"scope":scope,"staging":False})
         response.headers["Cache-Control"]="no-store"
         return response
 
@@ -145,7 +145,7 @@ def register_staging(app, templates, search, policies):
 
     @app.get("/carrier-connect/login",response_class=HTMLResponse)
     def web_login(request: Request):
-        return templates.TemplateResponse("carrier_connect_login.html",{"request":request,"error":""},headers={"Cache-Control":"no-store"})
+        return templates.TemplateResponse(request,"carrier_connect_login.html",{"request":request,"error":""},headers={"Cache-Control":"no-store"})
 
     @app.post("/carrier-connect/login")
     def web_login_submit(request: Request, token: str=Form(...)):
@@ -157,7 +157,7 @@ def register_staging(app, templates, search, policies):
             if len(q)>=8: raise HTTPException(429,"Try again in one minute")
             q.append(now)
         if len(token)>256 or not hmac.compare_digest(token.encode(),_token().encode()):
-            return templates.TemplateResponse("carrier_connect_login.html",{"request":request,"error":"Access token rejected."},status_code=401,headers={"Cache-Control":"no-store"})
+            return templates.TemplateResponse(request,"carrier_connect_login.html",{"request":request,"error":"Access token rejected."},status_code=401,headers={"Cache-Control":"no-store"})
         response=RedirectResponse("/admin/carrier-connect",status_code=303)
         response.set_cookie("cbi_carrier_web",_session(_token(),int(time.time()+8*3600)),max_age=8*3600,httponly=True,secure=True,samesite="strict")
         return response
@@ -172,7 +172,7 @@ def register_staging(app, templates, search, policies):
     def staging_page(request: Request):
         if not _logged_in(request): return RedirectResponse("/carrier-connect/login",status_code=303)
         scope,_=_policy_scope()
-        return templates.TemplateResponse("carrier_connect.html",{"request":request,"scope":scope,"staging":True},headers={"Cache-Control":"no-store"})
+        return templates.TemplateResponse(request,"carrier_connect.html",{"request":request,"scope":scope,"staging":True},headers={"Cache-Control":"no-store"})
 
     @app.post("/api/carrier-connect/dashboard")
     def staging_api(payload: CarrierRequest,request: Request):
