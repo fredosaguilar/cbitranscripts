@@ -98,6 +98,19 @@ class RuleTest(unittest.TestCase):
                 post=Mock(return_value=Mock(status_code=code))
                 self.assertEqual(self._status(post,"a@x.test","+12025550102"),502)
                 self.assertEqual(self._status(post,"a@x.test","+12025550102"),again)
+    GOOD={"CBI_CARRIER_LIVE_ENABLED":"true","CBI_CARRIER_RETELL_API_KEY":"k"*30,"CBI_CARRIER_RETELL_FROM":"+15095550100","CBI_CARRIER_RETELL_AGENT":"agent_abc123","CBI_CARRIER_LIVE_CARRIER":"Progressive","CBI_CARRIER_LIVE_TO":"+18777762436"}
+    def test_live_settings(self):
+        want=("k"*30,"+15095550100","agent_abc123","Progressive","+18777762436")
+        with patch.dict(os.environ,self.GOOD): self.assertEqual(portal._live_config(),want)
+        messy={k:f' "{v}" ' for k,v in self.GOOD.items()}; messy["CBI_CARRIER_LIVE_TO"]="(877) 776-2436"
+        with patch.dict(os.environ,messy): self.assertEqual(portal._live_config(),want)
+        for name in self.GOOD:
+            for value in ("","bad!"):
+                if name=="CBI_CARRIER_LIVE_CARRIER" and value: continue
+                with self.subTest(name=name,value=value),patch.dict(os.environ,{**self.GOOD,name:value}):
+                    self.assertIsNone(portal._live_config())
+                    problems=portal._live_settings()[1]
+                    self.assertEqual(len(problems),1); self.assertTrue(problems[0].startswith(name)); self.assertNotIn("bad!",problems[0])
     def test_us_number(self):
         for good in ("5095550123","(509) 555-0123","+15095550123","1-509-555-0123"): self.assertEqual(portal.us_number(good),"+15095550123")
         for bad in (None,"","101","555-0123","+5095550123","0115095550123","509-555-0123 x101"): self.assertIsNone(portal.us_number(bad))
