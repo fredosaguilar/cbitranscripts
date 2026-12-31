@@ -23,3 +23,19 @@ def portal_return_url(raw: str) -> str:
         return raw.rstrip("/") + "/portal"
     except (TypeError, ValueError) as exc:
         raise ValueError("Invalid portal origin") from exc
+
+LEGACY_FORMS_URL = "https://columbia-basin-eo-forms-production.up.railway.app/"
+
+def portal_origin_for(hostname: str, configured: str) -> str:
+    """The portal that goes with the address this app was opened on."""
+    if hostname == "tools.portal.columbiabasininsurance.com":
+        return "https://portal.columbiabasininsurance.com"
+    return configured
+
+def forms_portal_url_for(hostname: str, configured: str, central_enabled: bool) -> str:
+    if not central_enabled:
+        return LEGACY_FORMS_URL
+    try:
+        return portal_return_url(portal_origin_for(hostname, configured))
+    except ValueError:
+        return LEGACY_FORMS_URL
