@@ -4286,3 +4286,11 @@ def send_note_email(id: str, request: Request, db: Session = Depends(get_db),
     state = _note_email_state(db, transcript)
     state["message"] = message
     return JSONResponse(content=state, status_code=200 if sent else 502)
+
+
+# Carrier Connect: opt-in routes only; no changes to transcript jobs or data.
+if _env_flag("CBI_CARRIER_PORTAL_ENABLED", "false"):
+    from carrier_connect_portal import register_portal
+    from zoom_agency_utils import list_agency_zoom_policies
+    register_portal(app, templates, get_db, get_logged_in_transcript_admin,
+                    search_agency_zoom_customers, list_agency_zoom_policies)
