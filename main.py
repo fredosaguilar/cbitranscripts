@@ -4416,6 +4416,78 @@ def send_note_email(id: str, request: Request, db: Session = Depends(get_db),
     return JSONResponse(content=state, status_code=200 if sent else 502)
 
 
+def callable_carriers(db: Session) -> dict:
+    from carrier_connect_portal import carrier_key
+    return {carrier_key(row.name): {"phone": row.phone, "notes": row.notes}
+            for row in db.query(models.CarrierLine).all()}
+
+
+@app.get("/admin/carriers", response_class=HTMLResponse)
+# The carriers Carrier Connect may call.
+def carriers_page(request: Request, db: Session = Depends(get_db)):
+    if not get_logged_in_transcript_admin(request, db):
+        return RedirectResponse(url="/", status_code=303)
+    from zoom_agency_utils import agency_zoom_carrier_names
+    carriers = db.query(models.CarrierLine).order_by(func.lower(models.CarrierLine.name)).all()
+    return templates.TemplateResponse(request, "carriers.html", {
+        "request": request, "carriers": carriers, "known": agency_zoom_carrier_names(),
+        "notice": request.query_params.get("notice")})
+
+
+def _carriers_notice(message: str):
+    from urllib.parse import quote_plus
+    return RedirectResponse(url="/admin/carriers?notice=" + quote_plus(message[:600]), status_code=303)
+
+
+@app.post("/admin/carriers/add")
+# Add carriers from a pasted list, one per line; a name already there gets the new number.
+def add_carriers(request: Request, carriers: str = Form(""), db: Session = Depends(get_db)):
+    if not get_logged_in_transcript_admin(request, db):
+        return RedirectResponse(url="/", status_code=303)
+    from carrier_connect_portal import carrier_key, parse_carriers
+    found, bad = parse_carriers(carriers[:20000])
+    existing = {carrier_key(row.name): row for row in db.query(models.CarrierLine).all()}
+    for name, phone in found:
+        row = existing.get(carrier_key(name))
+        if row:
+            row.phone = phone
+        else:
+            db.add(models.CarrierLine(line_id=str(uuid.uuid4()), name=name, phone=phone))
+    db.commit()
+    message = f"Saved {len(found)} carrier{'' if len(found) == 1 else 's'}."
+    if bad:
+        message += " Could not read: " + "; ".join(bad) + ". Use one per line, like: Progressive, 877-555-0100"
+    return _carriers_notice(message)
+
+
+@app.post("/admin/carriers/{line_id}")
+# Change or remove one carrier.
+def save_carrier(line_id: str, request: Request, name: str = Form(""), phone: str = Form(""),
+                 notes: str = Form(""), action: str = Form("save"), db: Session = Depends(get_db)):
+    if not get_logged_in_transcript_admin(request, db):
+        return RedirectResponse(url="/", status_code=303)
+    from carrier_connect_portal import carrier_key, clean_notes, us_number
+    row = db.query(models.CarrierLine).filter(models.CarrierLine.line_id == line_id).first()
+    if not row:
+        return _carriers_notice("That carrier is no longer on the list.")
+    if action == "remove":
+        removed = row.name
+        db.delete(row)
+        db.commit()
+        return _carriers_notice(f"Removed {removed}.")
+    name, number, tips = " ".join(name.split())[:100], us_number(phone), clean_notes(notes)
+    if not name or not number:
+        return _carriers_notice("Nothing was saved. A carrier needs a name and a 10-digit US phone number.")
+    if tips is None:
+        return _carriers_notice("Nothing was saved. Keep menu tips under 300 characters, without long numbers such as policy or agent codes.")
+    if any(carrier_key(other.name) == carrier_key(name) for other in db.query(models.CarrierLine).filter(
+            models.CarrierLine.line_id != line_id)):
+        return _carriers_notice(f"Nothing was saved. {name} is already on the list.")
+    row.name, row.phone, row.notes = name, number, tips or None
+    db.commit()
+    return _carriers_notice(f"Saved {name}.")
+
+
 # Carrier Connect: opt-in routes only; no changes to transcript jobs or data.
 if _env_flag("CBI_CARRIER_PORTAL_ENABLED", "false"):
     from carrier_connect_portal import register_portal
@@ -4423,4 +4495,4 @@ if _env_flag("CBI_CARRIER_PORTAL_ENABLED", "false"):
     # Agents use Carrier Connect too, so any signed-in user will do.
     register_portal(app, templates, get_db, get_logged_in_admin,
                     search_agency_zoom_customers, list_agency_zoom_policies,
-                    carrier_transfer_number)
+                    carrier_transfer_number, callable_carriers)

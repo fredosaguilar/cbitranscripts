@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+
+{% block title %}Carriers{% endblock %}
+
+{% block content %}
+<main class="container">
+    <p><a href="/admin/carrier-connect">Back to Carrier Connect</a></p>
+    <h2>Carriers we can call</h2>
+    <p>Carrier Connect can only call the carriers listed here. Each name must match the carrier name on the policy in AgencyZoom.</p>
+    {% if notice %}<div class="notice" role="status">{{ notice }}</div>{% endif %}
+
+    <form method="post" action="/admin/carriers/add" class="surface" style="padding:20px 24px;margin-top:16px">
+        <label for="carriers">Add carriers, one per line</label>
+        <textarea id="carriers" name="carriers" rows="5" style="width:100%" required placeholder="Progressive, 877-555-0100&#10;Safeco, 800-555-0101"></textarea>
+        <small style="display:block; margin:6px 0 12px; opacity:0.8;">Use the number agents call for service. If a carrier is already listed, its number is replaced.</small>
+        <button type="submit" class="dashboard-button primary" style="width:auto">Add carriers</button>
+        {% if known %}
+        <details style="margin-top:14px"><summary>Carrier names in AgencyZoom ({{ known|length }})</summary><p style="margin-top:8px">{{ known|join(" · ") }}</p></details>
+        {% endif %}
+    </form>
+
+    {% set names = known|map("lower")|list %}
+    {% if carriers %}
+    <div class="table-container" style="margin-top:20px">
+        <table>
+            <thead><tr><th>Carrier</th><th>Phone</th><th>Phone menu tips (optional)</th><th>Actions</th></tr></thead>
+            <tbody>
+            {% for c in carriers %}
+            <tr>
+                <td><input form="c{{ loop.index }}" name="name" value="{{ c.name }}" required maxlength="100" aria-label="Carrier name">
+                    {% if known and c.name|lower not in names %}<br><small class="mapping-error">Not a carrier name in AgencyZoom</small>{% endif %}</td>
+                <td><input form="c{{ loop.index }}" name="phone" type="tel" value="{{ c.phone }}" required aria-label="Phone for {{ c.name }}"></td>
+                <td><input form="c{{ loop.index }}" name="notes" value="{{ c.notes or '' }}" maxlength="300" placeholder="e.g. Choose agent support" aria-label="Menu tips for {{ c.name }}"></td>
+                <td><form id="c{{ loop.index }}" method="post" action="/admin/carriers/{{ c.line_id }}" style="display:flex;gap:8px">
+                    <button name="action" value="save" class="dashboard-button secondary">Save</button>
+                    <button name="action" value="remove" class="dashboard-button secondary" formnovalidate onclick="return confirm('Remove this carrier? It can no longer be called.')">Remove</button></form></td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p style="margin-top:20px">No carriers yet, so no calls can be placed.</p>
+    {% endif %}
+</main>
+{% endblock %}

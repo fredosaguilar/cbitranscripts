@@ -3,7 +3,7 @@
 {% set hub = hub_url(request) %}
 {% set path = request.url.path %}
 {% set is_admin = request.state.portal_role|default('admin') == 'admin' %}
-{% set on_carrier = path == '/admin/carrier-connect' %}
+{% set on_carrier = path in ('/admin/carrier-connect', '/admin/carriers') %}
 <nav class="navbar">
     <a class="nav-left" href="{{ hub }}/" aria-label="Columbia Basin Insurance agency hub">
         <span class="nav-logo">

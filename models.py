@@ -51,6 +51,18 @@ class ThirdPartyNumber(Base):
     set_at = Column(TIMESTAMP, nullable=True)
 
 
+class CarrierLine(Base):
+    """A carrier the calling agent may phone, kept by admins in the hub."""
+    __tablename__ = "carrier_lines"
+
+    line_id = Column(String, primary_key=True)
+    # Matched to the carrier on the AgencyZoom policy, ignoring case.
+    name = Column(String, nullable=False)
+    phone = Column(String, nullable=False)  # E.164
+    notes = Column(Text, nullable=True)  # what to choose in this carrier's phone menu
+    updated_at = Column(TIMESTAMP, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 class ClientLanguage(Base):
     """The language an agent set for an Agency Zoom client on a call page.
 

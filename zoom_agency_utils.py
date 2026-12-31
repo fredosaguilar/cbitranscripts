@@ -1228,6 +1228,15 @@ def _carrier_names(token: str) -> dict[int, str]:
     return names
 
 
+def agency_zoom_carrier_names() -> list[str]:
+    """Carrier names as policies show them; empty when they cannot be read."""
+    try:
+        return sorted(set(_carrier_names(zomm_agency_login()).values()), key=str.casefold)
+    except Exception:
+        logger.exception("Could not list Agency Zoom carriers")
+        return []
+
+
 def _read_customer_policies(customer_id: Any, token: str) -> list[dict[str, Any]]:
     """Raw policy records, AMS-synced then written, each marked with where it came from."""
     records: list[dict[str, Any]] = []
