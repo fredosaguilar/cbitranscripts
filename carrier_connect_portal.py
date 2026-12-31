@@ -181,7 +181,7 @@ def _check_request(request,identity):
         if len(q)>=LIMIT: raise HTTPException(429,"Too many requests; wait a moment")
         q.append(now)
 
-def register_portal(app, templates, get_db, get_logged_in_transcript_admin, search, policies):
+def register_portal(app, templates, get_db, get_signed_in_user, search, policies):
     """Registered separately from all transcript jobs; no database or CRM writes."""
     from jinja2 import ChoiceLoader, DictLoader
     # Dedicated template overlay; never changes the application's loader or pages.
@@ -197,7 +197,7 @@ def register_portal(app, templates, get_db, get_logged_in_transcript_admin, sear
 
     @app.get("/admin/carrier-connect",response_class=HTMLResponse)
     def carrier_page(request: Request, db=Depends(get_db)):
-        if not get_logged_in_transcript_admin(request,db):
+        if not get_signed_in_user(request,db):
             return RedirectResponse("/",status_code=303)
         require_enabled()
         scope,_=_policy_scope()
@@ -207,7 +207,7 @@ def register_portal(app, templates, get_db, get_logged_in_transcript_admin, sear
 
     @app.post("/api/carrier-connect/dashboard")
     def carrier_dashboard(payload: CarrierRequest, request: Request, db=Depends(get_db)):
-        admin=get_logged_in_transcript_admin(request,db)
+        admin=get_signed_in_user(request,db)
         if not admin: raise HTTPException(401,"Not authenticated")
         require_enabled()
         _check_request(request,str(admin.username))

@@ -1313,7 +1313,7 @@ def portal_sso(request: Request, code: str = "", destination: str = "", db: Sess
         except (ValueError, PermissionError):
             return render_template(
                 request, "error.html",
-                {"error_message": "Carrier Connect is not turned on for this account.",
+                {"error_message": "Carrier Connect is not turned on yet.",
                  "back_url": hub_url(request)}, status_code=403)
         admin = db.query(models.Admin).filter(models.Admin.username == email).first()
         if not admin:
@@ -4338,5 +4338,6 @@ def send_note_email(id: str, request: Request, db: Session = Depends(get_db),
 if _env_flag("CBI_CARRIER_PORTAL_ENABLED", "false"):
     from carrier_connect_portal import register_portal
     from zoom_agency_utils import list_agency_zoom_policies
-    register_portal(app, templates, get_db, get_logged_in_transcript_admin,
+    # Agents use Carrier Connect too, so any signed-in user will do.
+    register_portal(app, templates, get_db, get_logged_in_admin,
                     search_agency_zoom_customers, list_agency_zoom_policies)

@@ -7,8 +7,9 @@ class TestDestination(unittest.TestCase):
     def test_admin_carrier(self): self.assertEqual(destination_for("carrier", "admin", True), "/admin/carrier-connect")
     def test_disabled_carrier(self):
         with self.assertRaises(PermissionError): destination_for("carrier", "admin", False)
-    def test_agent_no_carrier(self):
-        with self.assertRaises(PermissionError): destination_for("carrier", "agent", True)
+    def test_agent_carrier(self): self.assertEqual(destination_for("carrier", "agent", True), "/admin/carrier-connect")
+    def test_unknown_role_no_carrier(self):
+        with self.assertRaises(PermissionError): destination_for("carrier", "guest", True)
     def test_arbitrary_redirect(self):
         with self.assertRaises(ValueError): destination_for("https://evil.example.com", "admin", True)
     def test_configured_origin(self): self.assertEqual(portal_return_url("https://portal.example.com/"), "https://portal.example.com/portal")

@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 def destination_for(requested: str, role: str, carrier_enabled: bool) -> str:
     if requested == "carrier":
-        if role != "admin" or not carrier_enabled:
+        if role not in ("admin", "agent") or not carrier_enabled:
             raise PermissionError("Carrier Connect is not enabled for this account")
         return "/admin/carrier-connect"
     if requested:
