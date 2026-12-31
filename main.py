@@ -85,7 +85,10 @@ async def isolated_read_only(request: Request, call_next):
     # Block integration lookups even if an endpoint uses GET.
     if request.url.path.startswith(("/api/az", "/api/agencyzoom", "/api/ringcentral", "/api/carrier-connect")):
         return JSONResponse({"error": "Integration disabled in staging"}, status_code=403)
-    return await call_next(request)
+    response = await call_next(request)
+    # Isolated workspace: only the CBI portal may embed these authenticated tools.
+    response.headers.append("Content-Security-Policy", "frame-ancestors 'self' https://portal.columbiabasininsurance.com")
+    return response
 
 
 
@@ -1353,12 +1356,13 @@ def portal_sso(request: Request, code: str = "", destination: str = "", db: Sess
 
 
 @app.get("/portal/logout")
-def central_portal_logout():
+def central_portal_logout(request: Request):
     if os.getenv("CBI_CENTRAL_LOGOUT_ENABLED", "false").lower() != "true":
         raise HTTPException(404, "Central logout is not enabled")
     from cbi_central_sso import portal_return_url
     try:
-        target = portal_return_url(os.getenv("PORTAL_BASE_URL", ""))
+        base = "https://portal.columbiabasininsurance.com" if request.url.hostname == "tools.portal.columbiabasininsurance.com" else os.getenv("PORTAL_BASE_URL", "")
+        target = portal_return_url(base)
     except ValueError:
         raise HTTPException(503, "Central portal is not configured") from None
     response = RedirectResponse(url=target, status_code=303,
