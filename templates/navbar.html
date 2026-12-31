@@ -17,6 +17,9 @@
         <a href="https://columbia-basin-eo-forms-production.up.railway.app/">Forms Portal</a>
         {% if request.state.portal_role|default('admin') == 'admin' %}
         <a href="/admin/dashboard" class="{{ 'active' if request.url.path == '/admin/dashboard' else '' }}">Dashboard</a>
+        {% if carrier_connect_enabled|default(false) %}
+        <a href="/admin/carrier-connect" class="{{ 'active' if request.url.path == '/admin/carrier-connect' else '' }}">Carrier Connect</a>
+        {% endif %}
         <a href="/admin/add-user" class="{{ 'active' if request.url.path == '/admin/add-user' else '' }}">Add User</a>
         {% endif %}
         <a href="/admin/transcripts" class="{{ 'active' if request.url.path == '/admin/transcripts' else '' }}">Transcriptions</a>
