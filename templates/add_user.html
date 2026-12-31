@@ -33,6 +33,14 @@
         </small>
 
 
+        <label>Transfer number for carrier calls</label>
+        <input type="tel" name="transfer_number" placeholder="e.g. 509-555-0123">
+        <small style="display:block; margin:-6px 0 12px; opacity:0.8;">
+            Carrier Connect hands the carrier to this phone when this person places the call.
+            Use their direct 10-digit number, not an extension. The email above must be the one
+            they sign in with.
+        </small>
+
         <label>Agency Zoom user</label>
         {% if employees %}
         <select name="agency_zoom_employee_id" onchange="document.getElementById('az-id').value = this.value;">

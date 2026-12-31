@@ -149,6 +149,7 @@ def on_startup():
         "ALTER TABLE users_tokens ADD COLUMN IF NOT EXISTS display_name VARCHAR",
         "ALTER TABLE users_tokens ADD COLUMN IF NOT EXISTS agency_zoom_employee_id VARCHAR",
         "ALTER TABLE users_tokens ADD COLUMN IF NOT EXISTS agency_zoom_employee_name VARCHAR",
+        "ALTER TABLE users_tokens ADD COLUMN IF NOT EXISTS transfer_number VARCHAR",
         "CREATE TABLE IF NOT EXISTS reprocess_requests (recording_id VARCHAR PRIMARY KEY, start_time TIMESTAMP, requested_at TIMESTAMP)",
         """CREATE TABLE IF NOT EXISTS deleted_recordings (
             recording_id VARCHAR PRIMARY KEY,
@@ -1481,6 +1482,20 @@ def _agency_zoom_employee_name(employee_id: str) -> Optional[str]:
     return None
 
 
+BAD_TRANSFER = "Nothing+was+saved.+The+transfer+number+must+be+a+10-digit+US+phone+number."
+
+
+def carrier_transfer_number(db: Session, username: str) -> str | None:
+    """The phone a carrier call goes back to for this login, matched by email.
+
+    None when there is no number, or when two entries disagree: a guess would
+    connect the carrier to the wrong person."""
+    rows = db.query(models.UserToken.transfer_number).filter(
+        func.lower(func.trim(models.UserToken.email)) == username.strip().lower(),
+        models.UserToken.transfer_number.isnot(None)).distinct().all()
+    return rows[0][0] if len(rows) == 1 else None
+
+
 @app.post("/admin/add-user")
 # Save a new notification user token.
 def add_user(
@@ -1491,10 +1506,16 @@ def add_user(
     user_token: str = Form(""),
     agency_zoom_employee_id: str = Form(""),
     agency_zoom_employee_id_manual: str = Form(""),
+    transfer_number: str = Form(""),
     db: Session = Depends(get_db),
 ):
     if not get_logged_in_transcript_admin(request, db):
         return RedirectResponse(url="/", status_code=303)
+
+    from carrier_connect_portal import us_number
+    transfer = us_number(transfer_number)
+    if _clean_string(transfer_number) and not transfer:
+        return RedirectResponse(url="/admin/dashboard?error=" + BAD_TRANSFER, status_code=303)
 
     chosen = _clean_string(agency_zoom_employee_id_manual) or _clean_string(agency_zoom_employee_id)
     new_user = models.UserToken(
@@ -1505,6 +1526,7 @@ def add_user(
         token=_clean_string(user_token),
         agency_zoom_employee_id=chosen,
         agency_zoom_employee_name=_agency_zoom_employee_name(chosen),
+        transfer_number=transfer,
     )
     db.add(new_user)
     db.commit()
@@ -1552,12 +1574,18 @@ def update_user(
     user_token: str = Form(""),
     agency_zoom_employee_id: str = Form(""),
     agency_zoom_employee_id_manual: str = Form(""),
+    transfer_number: str = Form(""),
     db: Session = Depends(get_db),
 ):
     if not get_logged_in_transcript_admin(request, db):
         return RedirectResponse(url="/admin/transcripts", status_code=303)
     user = db.query(models.UserToken).filter(models.UserToken.token_id == token_id).first()
+    from carrier_connect_portal import us_number
+    transfer = us_number(transfer_number)
+    if _clean_string(transfer_number) and not transfer:
+        return RedirectResponse(url="/admin/dashboard?error=" + BAD_TRANSFER, status_code=303)
     if user:
+        user.transfer_number = transfer
         # Editable because a user saved with an email here matches no call at
         # all, and there was previously no way to correct it
         user.user_id = _clean_string(user_id) or user.user_id
@@ -4340,4 +4368,5 @@ if _env_flag("CBI_CARRIER_PORTAL_ENABLED", "false"):
     from zoom_agency_utils import list_agency_zoom_policies
     # Agents use Carrier Connect too, so any signed-in user will do.
     register_portal(app, templates, get_db, get_logged_in_admin,
-                    search_agency_zoom_customers, list_agency_zoom_policies)
+                    search_agency_zoom_customers, list_agency_zoom_policies,
+                    carrier_transfer_number)

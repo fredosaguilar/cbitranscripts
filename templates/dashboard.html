@@ -169,7 +169,7 @@
                     <td><strong>{{ user.display_name or user.user_id }}</strong>
                         {% if user.display_name %}<small>ext. {{ user.user_id }}</small>{% endif %}
                         {% if "@" in (user.user_id or "") %}<small class="mapping-error">Not a valid extension</small>{% endif %}</td>
-                    <td>{{ user.email or "Not added" }}</td>
+                    <td>{{ user.email or "Not added" }}{% if carrier_connect_enabled|default(false) %}<small>{% if user.transfer_number %}Carrier calls transfer to {{ user.transfer_number }}{% else %}No carrier transfer number{% endif %}</small>{% endif %}</td>
                     <td>{{ user.agency_zoom_employee_name or user.agency_zoom_employee_id or "Not mapped" }}</td>
                     <td>{% if user.email %}Email + task{% else %}Task only{% endif %}</td>
                     <td><span class="coverage-status">● Active</span></td>
