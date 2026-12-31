@@ -14,7 +14,9 @@
     </button>
 
     <div class="nav-right" id="primaryNavigation">
-        <a href="https://columbia-basin-eo-forms-production.up.railway.app/">Forms Portal</a>
+        {# _top: inside the portal workspace this app is one panel, and the browser
+           refuses to open the portal within it. #}
+        <a href="{{ forms_portal_url(request) }}" target="_top">Forms Portal</a>
         {% if request.state.portal_role|default('admin') == 'admin' %}
         <a href="/admin/dashboard" class="{{ 'active' if request.url.path == '/admin/dashboard' else '' }}">Dashboard</a>
         {% if carrier_connect_enabled|default(false) %}

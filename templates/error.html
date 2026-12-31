@@ -9,7 +9,7 @@
 <div class="error">{{ error_message or "An unexpected error occurred." }}</div>
 
 <div style="margin-top: 24px;">
-    <a href="{{ back_url or '/' }}" class="button">Go back</a>
+    <a href="{{ back_url or '/' }}" {% if back_target %}target="{{ back_target }}" {% endif %}class="button">Go back</a>
 </div>
 
 {% endblock %}

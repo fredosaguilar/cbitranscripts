@@ -844,6 +844,17 @@ app.mount("/static", StaticFiles(directory=os.path.join(BASE_DIR, "static")), na
 templates = Jinja2Templates(directory=os.path.join(BASE_DIR, "templates"))
 
 
+def forms_portal_url(request: Request) -> str:
+    """Where the navbar's Forms Portal link goes: the central portal when on."""
+    from cbi_central_sso import forms_portal_url_for
+    return forms_portal_url_for(
+        request.url.hostname, os.getenv("PORTAL_BASE_URL", ""),
+        os.getenv("CBI_CENTRAL_LOGOUT_ENABLED", "false").lower() == "true")
+
+
+templates.env.globals["forms_portal_url"] = forms_portal_url
+
+
 def format_call_time(value) -> str:
     """A call's time as the agency would say it: their date, their clock.
 
@@ -1351,7 +1362,7 @@ def portal_sso(request: Request, code: str = "", destination: str = "", db: Sess
         return render_template(
             request, "error.html",
             {"error_message": "Portal sign-in could not be completed. Return to the portal and try again.",
-             "back_url": portal}, status_code=401,
+             "back_url": forms_portal_url(request), "back_target": "_top"}, status_code=401,
         )
 
 
@@ -1359,10 +1370,9 @@ def portal_sso(request: Request, code: str = "", destination: str = "", db: Sess
 def central_portal_logout(request: Request):
     if os.getenv("CBI_CENTRAL_LOGOUT_ENABLED", "false").lower() != "true":
         raise HTTPException(404, "Central logout is not enabled")
-    from cbi_central_sso import portal_return_url
+    from cbi_central_sso import portal_origin_for, portal_return_url
     try:
-        base = "https://portal.columbiabasininsurance.com" if request.url.hostname == "tools.portal.columbiabasininsurance.com" else os.getenv("PORTAL_BASE_URL", "")
-        target = portal_return_url(base)
+        target = portal_return_url(portal_origin_for(request.url.hostname, os.getenv("PORTAL_BASE_URL", "")))
     except ValueError:
         raise HTTPException(503, "Central portal is not configured") from None
     response = RedirectResponse(url=target, status_code=303,
