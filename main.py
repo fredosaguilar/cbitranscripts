@@ -26,6 +26,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+if os.getenv("CBI_ISOLATED_TEST") != "true":
+    raise RuntimeError("Dedicated portal staging requires CBI_ISOLATED_TEST=true")
+for key, value in os.environ.items():
+    if value and key.startswith(("AGENCYZOOM_", "AGENCY_ZOOM_", "RINGCENTRAL_", "RETELL_", "CBI_CARRIER_RETELL_", "N8N_", "SMTP_", "OPENAI_", "ANTHROPIC_", "RESEND_", "SENDGRID_", "TWILIO_", "WEBHOOK_URL")):
+        raise RuntimeError("External integration configuration is not permitted in isolated portal staging")
+if os.getenv("CBI_CARRIER_LIVE_ENABLED", "").lower() == "true":
+    raise RuntimeError("Live calls are prohibited in isolated portal staging")
+if not os.getenv("DATABASE_URL") or len(os.getenv("SECRET_KEY", "")) < 32:
+    raise RuntimeError("Dedicated staging requires an isolated database and strong session secret")
 from database import SessionLocal, engine
 import auth
 import models
@@ -66,6 +75,18 @@ from zoom_agency_utils import (
 models.Base.metadata.create_all(bind=engine)
 
 app = FastAPI(title="Admin Panel API")
+
+@app.middleware("http")
+async def isolated_read_only(request: Request, call_next):
+    if request.method not in ("GET", "HEAD", "OPTIONS") and not (
+        request.method == "POST" and request.url.path == "/admin/login"
+    ):
+        return JSONResponse({"error": "Isolated read-only portal pilot"}, status_code=403)
+    # Block integration lookups even if an endpoint uses GET.
+    if request.url.path.startswith(("/api/az", "/api/agencyzoom", "/api/ringcentral", "/api/carrier-connect")):
+        return JSONResponse({"error": "Integration disabled in staging"}, status_code=403)
+    return await call_next(request)
+
 
 
 def _build_fingerprint() -> str:
@@ -254,7 +275,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     return JSONResponse({"detail": exc.errors()}, status_code=400)
 N8N_WEBHOOK_URL = os.getenv("N8N_WEBHOOK_URL")
 N8N_WEBHOOK_DELAY_SECONDS = int(os.getenv("WEBHOOK_SCHEDULER_INTERVAL_SECONDS", "60"))
-WEBHOOK_SCHEDULER_ENABLED = os.getenv("WEBHOOK_SCHEDULER_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
+WEBHOOK_SCHEDULER_ENABLED = False # dedicated isolated portal test branch
 # RingCentral recordings may become available after a newer call has already
 # advanced the saved cursor. Revisit a bounded window so those calls get retried.
 WEBHOOK_LOOKBACK_MINUTES = max(0, int(os.getenv("WEBHOOK_LOOKBACK_MINUTES", "120")))
@@ -1257,12 +1278,14 @@ def bootstrap_admin_account():
 
 @app.on_event("startup")
 def seed_extension_emails_on_startup():
+    return  # Dedicated isolated staging: no background jobs or source imports.
     _seed_extension_emails()
     _seed_extension_names()
 
 
 @app.on_event("startup")
 def start_background_jobs():
+    return  # Dedicated isolated staging: no background jobs or source imports.
     threading.Thread(target=_audio_cache_cleanup_loop, name="audio-cache-cleanup", daemon=True).start()
 
 
@@ -2202,6 +2225,7 @@ def _agency_zoom_task_dispatch_loop() -> None:
 
 @app.on_event("startup")
 def start_agency_zoom_task_dispatcher():
+    return  # Dedicated isolated staging: no background jobs or source imports.
     worker = getattr(app.state, "agency_zoom_task_dispatcher", None)
     if worker and worker.is_alive():
         return
