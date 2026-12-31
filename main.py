@@ -476,7 +476,9 @@ def _extract_structured_fields(data: TranscriptCreate):
     }
 
 
-def _format_utc_timestamp(value: datetime) -> str:
+def _format_utc_timestamp(value: datetime | None) -> str:
+    if value is None:
+        return ""
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
     else:
@@ -816,6 +818,14 @@ def _trigger_n8n_webhook_after_delay():
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 app.mount("/static", StaticFiles(directory=os.path.join(BASE_DIR, "static")), name="static")
 templates = Jinja2Templates(directory=os.path.join(BASE_DIR, "templates"))
+
+
+def hub_url(request: Request) -> str:
+    from cbi_central_sso import HUB_COOKIE, hub_origin
+    return hub_origin(request.cookies.get(HUB_COOKIE), os.getenv("PORTAL_BASE_URL"))
+
+
+templates.env.globals["hub_url"] = hub_url
 
 
 def format_call_time(value) -> str:
@@ -1269,6 +1279,12 @@ def start_background_jobs():
 @app.get("/", response_class=HTMLResponse)
 # Render the admin login page.
 def login_page(request: Request):
+    # Someone who came from the hub has no password here. Their sign-in lasts an
+    # hour; the hub renews it, after checking the account is still active.
+    from cbi_central_sso import HUB_COOKIE, valid_origin
+    hub = valid_origin(request.cookies.get(HUB_COOKIE))
+    if hub and not request.cookies.get("access_token"):
+        return RedirectResponse(url=f"{hub}/transcripts", status_code=303, headers={"Cache-Control": "no-store"})
     context = {"request": request, "error": None}
     return templates.TemplateResponse(request, "login.html", context)
 
@@ -1290,13 +1306,15 @@ def portal_sso(request: Request, code: str = "", destination: str = "", db: Sess
         email = _clean_string(user.get("email")).lower()
         if not email:
             raise ValueError("Portal did not return an email address")
-        from cbi_central_sso import destination_for
+        from cbi_central_sso import HUB_COOKIE, destination_for, valid_origin
         role = "admin" if _clean_string(user.get("role")) == "admin" else "agent"
         try:
             target = destination_for(destination, role, os.getenv("CBI_CARRIER_PORTAL_ENABLED", "false").lower() == "true")
         except (ValueError, PermissionError):
-            return JSONResponse({"error": "Tool unavailable for this account"}, status_code=403,
-                                headers={"Cache-Control": "no-store"})
+            return render_template(
+                request, "error.html",
+                {"error_message": "Carrier Connect is not turned on for this account.",
+                 "back_url": hub_url(request)}, status_code=403)
         admin = db.query(models.Admin).filter(models.Admin.username == email).first()
         if not admin:
             # Portal users authenticate only through the one-time handoff. A
@@ -1317,6 +1335,10 @@ def portal_sso(request: Request, code: str = "", destination: str = "", db: Sess
             key="access_token", value=access_token, httponly=True,
             secure=True, samesite="lax", max_age=auth.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         )
+        home = valid_origin(user.get("home"))
+        if home:
+            response.set_cookie(key=HUB_COOKIE, value=home, httponly=True,
+                                secure=True, samesite="lax", max_age=8 * 60 * 60)
         return response
     except Exception:
         logger.exception("Portal single sign-on failed")
@@ -1364,9 +1386,13 @@ def login(
 
 @app.get("/logout")
 # Clear the admin session cookie and return to the login page.
-def logout():
-    response = RedirectResponse(url="/", status_code=303)
+def logout(request: Request):
+    # From the hub, signing out here signs out there too.
+    from cbi_central_sso import HUB_COOKIE, valid_origin
+    hub = valid_origin(request.cookies.get(HUB_COOKIE))
+    response = RedirectResponse(url=f"{hub}/logout" if hub else "/", status_code=303)
     response.delete_cookie(key="access_token")
+    response.delete_cookie(key=HUB_COOKIE)
     return response
 
 
