@@ -1274,7 +1274,7 @@ def login_page(request: Request):
 
 
 @app.get("/sso")
-def portal_sso(request: Request, code: str = "", db: Session = Depends(get_db)):
+def portal_sso(request: Request, code: str = "", destination: str = "", db: Session = Depends(get_db)):
     """Exchange a one-time portal code and create the transcript session."""
     if not code:
         return RedirectResponse(url="/", status_code=303)
@@ -1290,6 +1290,13 @@ def portal_sso(request: Request, code: str = "", db: Session = Depends(get_db)):
         email = _clean_string(user.get("email")).lower()
         if not email:
             raise ValueError("Portal did not return an email address")
+        from cbi_central_sso import destination_for
+        role = "admin" if _clean_string(user.get("role")) == "admin" else "agent"
+        try:
+            target = destination_for(destination, role, os.getenv("CBI_CARRIER_PORTAL_ENABLED", "false").lower() == "true")
+        except (ValueError, PermissionError):
+            return JSONResponse({"error": "Tool unavailable for this account"}, status_code=403,
+                                headers={"Cache-Control": "no-store"})
         admin = db.query(models.Admin).filter(models.Admin.username == email).first()
         if not admin:
             # Portal users authenticate only through the one-time handoff. A
@@ -1300,14 +1307,12 @@ def portal_sso(request: Request, code: str = "", db: Session = Depends(get_db)):
             )
             db.add(admin)
             db.commit()
-        role = "admin" if _clean_string(user.get("role")) == "admin" else "agent"
         access_token = auth.create_access_token(data={
             "sub": email,
             "portal_role": role,
             "portal_name": _clean_string(user.get("agent_name")) or email,
         })
-        destination = "/admin/dashboard" if role == "admin" else "/admin/transcripts"
-        response = RedirectResponse(url=destination, status_code=303)
+        response = RedirectResponse(url=target, status_code=303, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
         response.set_cookie(
             key="access_token", value=access_token, httponly=True,
             secure=True, samesite="lax", max_age=auth.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
@@ -1320,6 +1325,21 @@ def portal_sso(request: Request, code: str = "", db: Session = Depends(get_db)):
             {"error_message": "Portal sign-in could not be completed. Return to the portal and try again.",
              "back_url": portal}, status_code=401,
         )
+
+
+@app.get("/portal/logout")
+def central_portal_logout():
+    if os.getenv("CBI_CENTRAL_LOGOUT_ENABLED", "false").lower() != "true":
+        raise HTTPException(404, "Central logout is not enabled")
+    from cbi_central_sso import portal_return_url
+    try:
+        target = portal_return_url(os.getenv("PORTAL_BASE_URL", ""))
+    except ValueError:
+        raise HTTPException(503, "Central portal is not configured") from None
+    response = RedirectResponse(url=target, status_code=303,
+                                headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+    response.delete_cookie(key="access_token", path="/", secure=True, httponly=True, samesite="lax")
+    return response
 
 
 @app.post("/admin/login")
