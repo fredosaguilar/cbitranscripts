@@ -1,11 +1,17 @@
+{# The top row is the agency hub's menu, the same one the forms app shows, so the
+   two apps read as one. The second row is this app's own pages. #}
+{% set hub = hub_url(request) %}
+{% set path = request.url.path %}
+{% set is_admin = request.state.portal_role|default('admin') == 'admin' %}
+{% set on_carrier = path == '/admin/carrier-connect' %}
 <nav class="navbar">
-    <a class="nav-left" href="/admin/dashboard" aria-label="Columbia Basin Insurance transcripts dashboard">
+    <a class="nav-left" href="{{ hub }}/" aria-label="Columbia Basin Insurance agency hub">
         <span class="nav-logo">
             <img src="/static/email/cbi-logo-reversed.png" alt="Columbia Basin Insurance">
         </span>
         <span class="nav-brand-copy">
             <strong>Columbia Basin Insurance</strong>
-            <small>CALL TRANSCRIPTS PORTAL</small>
+            <small>AGENCY HUB</small>
         </span>
     </a>
 
@@ -14,19 +20,30 @@
     </button>
 
     <div class="nav-right" id="primaryNavigation">
-        <a href="https://columbia-basin-eo-forms-production.up.railway.app/">Forms Portal</a>
-        {% if request.state.portal_role|default('admin') == 'admin' %}
-        <a href="/admin/dashboard" class="{{ 'active' if request.url.path == '/admin/dashboard' else '' }}">Dashboard</a>
-        <a href="/admin/add-user" class="{{ 'active' if request.url.path == '/admin/add-user' else '' }}">Add User</a>
-        {% endif %}
-        <a href="/admin/transcripts" class="{{ 'active' if request.url.path == '/admin/transcripts' else '' }}">Transcriptions</a>
-        <a href="/admin/analytics" class="{{ 'active' if request.url.path == '/admin/analytics' else '' }}">Analytics</a>
-        {% if request.state.portal_role|default('admin') == 'admin' %}
-        <a href="/admin/admins" class="{{ 'active' if request.url.path == '/admin/admins' else '' }}">Admins</a>
-        {% endif %}
-        <a href="/logout" class="logout">Logout</a>
+        <div class="hub-pills">
+            <a href="{{ hub }}/">E&amp;O Forms</a>
+            <a href="{{ hub }}/fee-agreement">Fee Agreement</a>
+            <a href="{{ hub }}/esign">E-Signature</a>
+            <a href="{{ hub }}/payments">Payments</a>
+            <a href="{{ '/admin/dashboard' if is_admin else '/admin/transcripts' }}" class="{{ '' if on_carrier else 'active' }}">Call Transcripts</a>
+            {% if carrier_connect_enabled|default(false) %}
+            <a href="/admin/carrier-connect" class="{{ 'active' if on_carrier else '' }}">Carrier Connect</a>
+            {% endif %}
+        </div>
+        <a href="/logout" class="logout">Sign out</a>
     </div>
 </nav>
+{% if not on_carrier %}
+<nav class="subnav" aria-label="Call transcripts">
+    {% if is_admin %}<a href="/admin/dashboard" class="{{ 'active' if path == '/admin/dashboard' else '' }}">Overview</a>{% endif %}
+    <a href="/admin/transcripts" class="{{ 'active' if path == '/admin/transcripts' else '' }}">Transcriptions</a>
+    <a href="/admin/analytics" class="{{ 'active' if path == '/admin/analytics' else '' }}">Analytics</a>
+    {% if is_admin %}
+    <a href="/admin/add-user" class="{{ 'active' if path == '/admin/add-user' else '' }}">Add User</a>
+    <a href="/admin/admins" class="{{ 'active' if path == '/admin/admins' else '' }}">Admins</a>
+    {% endif %}
+</nav>
+{% endif %}
 
 <script>
 (() => {
