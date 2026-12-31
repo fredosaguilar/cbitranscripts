@@ -21,6 +21,8 @@ class UserToken(Base):
     token = Column(String, nullable=True)  # Pushover key; optional when only email is used
     agency_zoom_employee_id = Column(String, nullable=True)
     agency_zoom_employee_name = Column(String, nullable=True)
+    # Where Carrier Connect hands a carrier call back to this person (E.164).
+    transfer_number = Column(String, nullable=True)
     updated_at = Column(TIMESTAMP, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 

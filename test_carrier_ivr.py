@@ -59,16 +59,48 @@ class RuleTest(unittest.TestCase):
         dry=portal.dispatch(portal.CarrierRequest(action="validate",customerId="42",policyKey="policy:1",department="policy_service",confirmed=True,policyState="WA"),**kwargs)
         self.assertTrue(dry["waSuffixRemoved"]);self.assertTrue(dry["dryRun"])
         self.assertNotIn("00123456",str(dry))
-        cfg=("x"*32,"+12025550101","+12025550102","agent_synthetic","Progressive",ivr.PROGRESSIVE_AGENT_LINE)
+        cfg=("x"*32,"+12025550101","agent_synthetic","Progressive",ivr.PROGRESSIVE_AGENT_LINE)
         response=Mock(status_code=200); response.json.return_value={"call_id":"call_synthetic12345"}
         post=Mock(return_value=response)
-        with patch.object(portal,"_live_config",return_value=cfg),patch.object(portal,"_last_call",0),patch.dict(sys.modules,{"requests":SimpleNamespace(post=post)}):
-            res=portal.dispatch(portal.CarrierRequest(action="start",customerId="42",policyKey="policy:1",department="policy_service",confirmed=True,policyState="WA"),**kwargs)
+        with patch.object(portal,"_live_config",return_value=cfg),patch.dict(portal._placed,clear=True),patch.dict(sys.modules,{"requests":SimpleNamespace(post=post)}):
+            res=portal.dispatch(portal.CarrierRequest(action="start",customerId="42",policyKey="policy:1",department="policy_service",confirmed=True,policyState="WA"),caller="a@x.test",transfer="+12025550102",**kwargs)
             self.assertEqual(post.call_args.kwargs["json"]["retell_llm_dynamic_variables"]["policy_number"],"00123456")
             self.assertNotIn("00123456",str(res)); self.assertEqual(record["number"],"00123456-2")
             with self.assertRaises(HTTPException) as err:
-                portal.dispatch(portal.CarrierRequest(action="start",customerId="42",policyKey="policy:1",department="policy_service",confirmed=True,policyState="WA"),**kwargs)
+                portal.dispatch(portal.CarrierRequest(action="start",customerId="42",policyKey="policy:1",department="policy_service",confirmed=True,policyState="WA"),caller="a@x.test",transfer="+12025550102",**kwargs)
             self.assertEqual(err.exception.status_code,429);self.assertEqual(post.call_count,1)
+    def _start(self,post,caller,transfer,dept="policy_service",carrier="Progressive",cfg=("x"*32,"+12025550101","agent_synthetic","Progressive",ivr.PROGRESSIVE_AGENT_LINE)):
+        record={"policy_id":1,"carrier":carrier,"number":"00123456","active":True,"status":"Active","effective":"2020-01-01","expires":"2099-01-01"}
+        with patch.object(portal,"_live_config",return_value=cfg),patch.dict(sys.modules,{"requests":SimpleNamespace(post=post)}):
+            return portal.dispatch(portal.CarrierRequest(action="start",customerId="42",policyKey="policy:1",department=dept,confirmed=True),search=lambda _:[],policies=lambda _:[record],scope="all",approved={},caller=caller,transfer=transfer)
+    def _status(self,*a,**k):
+        with self.assertRaises(HTTPException) as err: self._start(*a,**k)
+        return err.exception.status_code
+    def test_transfers_to_the_person_who_called(self):
+        response=Mock(status_code=201); response.json.return_value={"call_id":"call_synthetic12345"}; post=Mock(return_value=response)
+        sent=lambda: post.call_args.kwargs["json"]["retell_llm_dynamic_variables"]["ringcentral_number"]
+        with patch.dict(portal._placed,clear=True):
+            self._start(post,"a@x.test","+12025550102"); self.assertEqual(sent(),"+12025550102")
+            self.assertEqual(self._status(post,"b@x.test","+12025550103"),429)   # same request, other agent
+            self._start(post,"b@x.test","202-555-0103","billing"); self.assertEqual(sent(),"+12025550103")
+            self.assertEqual(self._status(post,"A@x.test","+12025550102","claims"),429)   # same agent again
+            self.assertEqual(post.call_count,2)
+    def test_no_call_without_own_number(self):
+        post=Mock()
+        with patch.dict(portal._placed,clear=True):
+            for bad in (None,"","101","+442071234567","+12025550101",ivr.PROGRESSIVE_AGENT_LINE):
+                with self.subTest(bad=bad): self.assertEqual(self._status(post,"a@x.test",bad),409)
+            self.assertEqual(self._status(post,"a@x.test","+12025550102",carrier="Other"),403)
+        post.assert_not_called()
+    def test_refused_call_can_be_retried_but_unclear_cannot(self):
+        for code,again in ((401,502),(500,429)):
+            with self.subTest(code=code),patch.dict(portal._placed,clear=True):
+                post=Mock(return_value=Mock(status_code=code))
+                self.assertEqual(self._status(post,"a@x.test","+12025550102"),502)
+                self.assertEqual(self._status(post,"a@x.test","+12025550102"),again)
+    def test_us_number(self):
+        for good in ("5095550123","(509) 555-0123","+15095550123","1-509-555-0123"): self.assertEqual(portal.us_number(good),"+15095550123")
+        for bad in (None,"","101","555-0123","+5095550123","0115095550123","509-555-0123 x101"): self.assertIsNone(portal.us_number(bad))
     def test_disabled_no_call(self):
         record={"policy_id":1,"carrier":"Progressive","number":"00123456-2","active":True,"status":"Active","effective":"2020-01-01","expires":"2099-01-01"}
         post=Mock()
