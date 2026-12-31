@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+
+{% block title %}Fill in from RingCentral{% endblock %}
+
+{% block content %}
+<main class="container">
+    <h2>Fill in agents from RingCentral</h2>
+    {% if error %}
+    <div class="notice">{{ error }}</div>
+    <p><a href="/admin/dashboard">Back to Overview</a></p>
+    {% else %}
+    <p>Check the direct numbers, then save. Only ticked rows change. The email must be the one the person signs in to the hub with.</p>
+    <p>People not on your agent list yet are left unticked. Once added with an email, they also start getting call review emails.</p>
+    <form method="post" action="/admin/import-agents">
+        <div class="table-container">
+            <table>
+                <thead><tr><th>Save</th><th>Agent</th><th>Email</th><th>Transfer number</th><th>On your list</th></tr></thead>
+                <tbody>
+                {% for row in plan %}
+                <tr>
+                    <td><input type="checkbox" name="pick" value="{{ loop.index0 }}" aria-label="Save {{ row.name or row.extension }}" {{ 'checked' if row.pick else '' }}></td>
+                    <td><strong>{{ row.name or "Unnamed" }}</strong><br><small>ext. {{ row.extension }}</small>
+                        <input type="hidden" name="token_id_{{ loop.index0 }}" value="{{ row.token_id }}">
+                        <input type="hidden" name="extension_{{ loop.index0 }}" value="{{ row.extension }}">
+                        <input type="hidden" name="name_{{ loop.index0 }}" value="{{ row.name }}"></td>
+                    <td><input type="email" name="email_{{ loop.index0 }}" value="{{ row.email }}" aria-label="Email for {{ row.name or row.extension }}"></td>
+                    <td><input type="tel" name="number_{{ loop.index0 }}" value="{{ row.number }}" aria-label="Transfer number for {{ row.name or row.extension }}">
+                        {% if not row.choices %}<br><small>No direct number in RingCentral</small>
+                        {% elif row.choices|length > 1 %}<br><small>Has several: {{ row.choices|join(", ") }}</small>{% endif %}</td>
+                    <td>{{ "Yes" if row.existing else "New" }}</td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <p style="margin-top:16px"><button type="submit" class="dashboard-button primary">Save ticked agents</button>
+        <a href="/admin/dashboard" class="cancel-btn">Cancel</a></p>
+    </form>
+    {% endif %}
+</main>
+{% endblock %}

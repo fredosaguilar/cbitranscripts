@@ -1533,6 +1533,60 @@ def add_user(
     return RedirectResponse(url="/admin/dashboard", status_code=303)
 
 
+@app.get("/admin/import-agents", response_class=HTMLResponse)
+# Preview each agent's direct number from RingCentral; saves nothing.
+def import_agents_page(request: Request, db: Session = Depends(get_db)):
+    if not get_logged_in_transcript_admin(request, db):
+        return RedirectResponse(url="/", status_code=303)
+    from ringcentral_agents import DirectoryError, build_plan, fetch_directory
+    try:
+        users = db.query(models.UserToken).order_by(models.UserToken.user_id).all()
+        context = {"plan": build_plan(users, fetch_directory())}
+    except DirectoryError as exc:
+        context = {"error": str(exc)}
+    return templates.TemplateResponse(request, "import_agents.html", {"request": request, **context})
+
+
+async def _submitted_form(request: Request):
+    return await request.form()
+
+
+@app.post("/admin/import-agents")
+# Save the ticked rows, or none of them if any number is unusable.
+def import_agents(request: Request, form=Depends(_submitted_form), db: Session = Depends(get_db)):
+    if not get_logged_in_transcript_admin(request, db):
+        return RedirectResponse(url="/", status_code=303)
+    from urllib.parse import quote_plus
+    from carrier_connect_portal import us_number
+
+    def back(message):
+        return RedirectResponse(url="/admin/dashboard?error=" + quote_plus(message), status_code=303)
+
+    rows = []
+    for i in form.getlist("pick"):
+        row = {k: _clean_string(form.get(f"{k}_{i}")) for k in ("token_id", "extension", "name", "email", "number")}
+        row["transfer"] = us_number(row["number"])
+        if not row["extension"] or not row["transfer"]:
+            return back(f"Nothing was saved. {row['name'] or row['extension'] or 'One agent'} needs a 10-digit US phone number.")
+        rows.append(row)
+    if not rows:
+        return back("Nothing was saved, because no agents were ticked.")
+    for row in rows:
+        user = (db.query(models.UserToken).filter(models.UserToken.token_id == row["token_id"]).first()
+                if row["token_id"] else None)
+        if row["token_id"] and not user:
+            continue  # deleted while the page was open
+        if not user:
+            if db.query(models.UserToken).filter(models.UserToken.user_id == row["extension"]).first():
+                continue  # already added, for example by a second click
+            user = models.UserToken(token_id=str(uuid.uuid4()), user_id=row["extension"], display_name=row["name"])
+            db.add(user)
+        user.transfer_number = row["transfer"]
+        user.email = row["email"] or user.email
+    db.commit()
+    return RedirectResponse(url="/admin/dashboard?updated=1", status_code=303)
+
+
 @app.get("/admin/delete-user/{token_id}")
 # Delete a stored notification user token.
 def delete_user(token_id: str, request: Request, db: Session = Depends(get_db)):
