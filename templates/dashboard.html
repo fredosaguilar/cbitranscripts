@@ -146,6 +146,7 @@
         </div>
         <div class="agent-actions">
             <button type="button" class="dashboard-button secondary" onclick="sendTestEmail()">Test email</button>
+            {% if carrier_connect_enabled|default(false) %}<a class="dashboard-button secondary" href="/admin/import-agents">Fill in from RingCentral</a>{% endif %}
             <a class="dashboard-button primary" href="/admin/add-user">+ Add agent</a>
         </div>
     </div>
