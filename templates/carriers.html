@@ -9,11 +9,11 @@
     <p>Carrier Connect can only call the carriers listed here. Each name must match the carrier name on the policy in AgencyZoom.</p>
     {% if notice %}<div class="notice" role="status">{{ notice }}</div>{% endif %}
 
-    <form method="post" action="/admin/carriers/add" class="form-container surface" style="max-width:none">
+    <form method="post" action="/admin/carriers/add" class="surface" style="padding:20px 24px;margin-top:16px">
         <label for="carriers">Add carriers, one per line</label>
         <textarea id="carriers" name="carriers" rows="5" style="width:100%" required placeholder="Progressive, 877-555-0100&#10;Safeco, 800-555-0101"></textarea>
         <small style="display:block; margin:6px 0 12px; opacity:0.8;">Use the number agents call for service. If a carrier is already listed, its number is replaced.</small>
-        <button type="submit" class="dashboard-button primary">Add carriers</button>
+        <button type="submit" class="dashboard-button primary" style="width:auto">Add carriers</button>
         {% if known %}
         <details style="margin-top:14px"><summary>Carrier names in AgencyZoom ({{ known|length }})</summary><p style="margin-top:8px">{{ known|join(" · ") }}</p></details>
         {% endif %}
