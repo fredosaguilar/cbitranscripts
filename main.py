@@ -497,7 +497,9 @@ def _extract_structured_fields(data: TranscriptCreate):
     }
 
 
-def _format_utc_timestamp(value: datetime) -> str:
+def _format_utc_timestamp(value: datetime | None) -> str:
+    if value is None:
+        return ""
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
     else:
